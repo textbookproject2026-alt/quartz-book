@@ -2,7 +2,7 @@
 // check that the output holds nothing it shouldn't.
 //
 //   node builder/finish.mjs <work dir> <out dir>
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import YAML from "yaml"
 import {
@@ -15,6 +15,7 @@ import {
   MARKER_PATH,
   buildCatalog,
   NOINDEX_HEADERS,
+  FONT_HEADERS,
   addCanonical,
   addAfterArticle,
   addAfterTitle,
@@ -74,7 +75,14 @@ const pages = Object.entries(index)
 if (pages.length === 0) throw new Error("Quartz's content index lists no pages.")
 
 write("_redirects", redirectsFile(pages, facts))
-if (facts.noindex) write("_headers", NOINDEX_HEADERS)
+write("_headers", (facts.noindex ? NOINDEX_HEADERS : "") + FONT_HEADERS)
+// The pages' fonts, from the book's own site (16 Dec 2026, no Google Fonts): the pinned
+// edition-integrations' fonts/ (woff2, fonts.css, OFL licences). Missing = a broken pin: fail.
+cpSync(
+  join(import.meta.dirname, "..", ".quartz", "plugins", "edition-integrations", "fonts"),
+  join(outDir, "static", "fonts"),
+  { recursive: true },
+)
 write(MARKER_PATH, JSON.stringify({ ...marker(facts), serves: SERVES }, null, 2) + "\n")
 
 // The catalog the portal reads (lib.mjs, "The book's catalog"). Frontmatter

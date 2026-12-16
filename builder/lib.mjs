@@ -505,6 +505,10 @@ export function redirectsFile(pages, opts) {
 /** D13: a preview branch is public but never indexed. */
 export const NOINDEX_HEADERS = "/*\n  X-Robots-Tag: noindex\n"
 
+/** The book's own fonts (static/fonts/) never change under one name: a year in any cache. */
+export const FONT_HEADERS =
+  "/static/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n"
+
 /** The page URL an output .html file is served at, or null for one with no page. */
 export function htmlUrl(outPath) {
   if (!outPath.endsWith(".html") || outPath === "404.html") return null

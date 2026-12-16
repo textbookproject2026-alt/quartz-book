@@ -33,7 +33,9 @@ configuration:
   # page. Change colours and fonts in quartz-edition-extras'
   # plugins/edition-integrations/design.yaml, not here.
   theme:
-    fontOrigin: googleFonts
+    # local: Quartz loads no fonts itself. Each book serves its own (edition-integrations'
+    # fonts/, copied to static/fonts/ by builder/finish.mjs); nothing comes from Google.
+    fontOrigin: local
     cdnCaching: true
     # Named so Quartz loads these families and not Inter; design.ts sets the
     # font variables itself from design.yaml (text: Source Serif 4, ui: Source Sans 3).

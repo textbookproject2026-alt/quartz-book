@@ -67,7 +67,7 @@ check("the catalog is the book's, and lists its pages", () => {
 })
 
 check("main is indexable, and pages are canonical on the book's domain", () => {
-  assert.ok(!existsSync(join(out, "_headers")))
+  assert.doesNotMatch(readFileSync(join(out, "_headers"), "utf8"), /X-Robots-Tag/)
   const canonical = `<link rel="canonical" href="https://${book.site.domain}${page.path}" data-builder="quartz-book">`
   assert.ok(pageHtml().includes(canonical), `missing: ${canonical}`)
 })
