@@ -156,7 +156,14 @@ test("the fixture on its live branch", async (t) => {
     assert.doesNotMatch(r, /chapter-01 /, "an unchanged URL has no redirect")
     assert.doesNotMatch(r, /for-course-coordinators/, "this book has no editions")
   })
-  await t.test("the live branch is indexable", () => assert.equal(b.has("_headers"), false))
+  await t.test("the live branch is indexable", () => assert.doesNotMatch(b.read("_headers"), /X-Robots-Tag/))
+  await t.test("the fonts are the book's own: no Google Fonts", () => {
+    assert.match(b.read("_headers"), /^\/static\/fonts\/\*\n  Cache-Control: public, max-age=31536000, immutable$/m)
+    assert.ok(b.has("static/fonts/fonts.css") && b.has("static/fonts/source-serif-4-latin-opsz-normal.woff2") && b.has("static/fonts/OFL-source-serif-4.txt"))
+    const page = b.read("chapters/chapter-01.html")
+    assert.doesNotMatch(page, /fonts\.(googleapis|gstatic)\.com/)
+    assert.match(page, /<link rel="stylesheet" href="\/static\/fonts\/fonts\.css"/)
+  })
   await t.test("canonical links on the book's domain", () => {
     assert.match(
       b.read("chapters/chapter-01.html"),
@@ -422,8 +429,8 @@ test("a design preview builds the live branch as it is, but noindex (§4b)", () 
   const live = build(book.dir, "main")
   const preview = build(book.dir, "main", "--preview")
   assert.equal(preview.status, 0, preview.log)
-  assert.equal(live.has("_headers"), false)
-  assert.equal(preview.read("_headers"), "/*\n  X-Robots-Tag: noindex\n")
+  assert.doesNotMatch(live.read("_headers"), /X-Robots-Tag/)
+  assert.match(preview.read("_headers"), /^\/\*\n  X-Robots-Tag: noindex\n/)
   // The same marker as the live build: the preview is that build, beside it.
   assert.equal(preview.read(".well-known/textbook.json"), live.read(".well-known/textbook.json"))
   assert.equal(JSON.parse(preview.read(".well-known/textbook.json")).book_commit, book.head)
@@ -434,7 +441,7 @@ test("a design preview builds the live branch as it is, but noindex (§4b)", () 
 test("a drafts build is a noindex preview, and its links follow the branch", () => {
   const b = build(fixtureBook("design-fixture").dir, "drafts")
   assert.equal(b.status, 0, b.log)
-  assert.equal(b.read("_headers"), "/*\n  X-Robots-Tag: noindex\n")
+  assert.match(b.read("_headers"), /^\/\*\n  X-Robots-Tag: noindex\n/)
   assert.equal(JSON.parse(b.read(".well-known/textbook.json")).branch, "drafts")
   assert.match(b.read("chapters/chapter-01.html"), /\/edit\/drafts\/chapters\/chapter-01\.md"/)
 })
