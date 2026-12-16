@@ -156,10 +156,19 @@ test("the fixture on its live branch", async (t) => {
     assert.doesNotMatch(r, /chapter-01 /, "an unchanged URL has no redirect")
     assert.doesNotMatch(r, /for-course-coordinators/, "this book has no editions")
   })
-  await t.test("the live branch is indexable", () => assert.doesNotMatch(b.read("_headers"), /X-Robots-Tag/))
+  await t.test("the live branch is indexable", () =>
+    assert.doesNotMatch(b.read("_headers"), /X-Robots-Tag/),
+  )
   await t.test("the fonts are the book's own: no Google Fonts", () => {
-    assert.match(b.read("_headers"), /^\/static\/fonts\/\*\n  Cache-Control: public, max-age=31536000, immutable$/m)
-    assert.ok(b.has("static/fonts/fonts.css") && b.has("static/fonts/source-serif-4-latin-opsz-normal.woff2") && b.has("static/fonts/OFL-source-serif-4.txt"))
+    assert.match(
+      b.read("_headers"),
+      /^\/static\/fonts\/\*\n  Cache-Control: public, max-age=31536000, immutable$/m,
+    )
+    assert.ok(
+      b.has("static/fonts/fonts.css") &&
+        b.has("static/fonts/source-serif-4-latin-opsz-normal.woff2") &&
+        b.has("static/fonts/OFL-source-serif-4.txt"),
+    )
     const page = b.read("chapters/chapter-01.html")
     assert.doesNotMatch(page, /fonts\.(googleapis|gstatic)\.com/)
     assert.match(page, /<link rel="stylesheet" href="\/static\/fonts\/fonts\.css"/)

@@ -78,7 +78,11 @@ write("_redirects", redirectsFile(pages, facts))
 write("_headers", (facts.noindex ? NOINDEX_HEADERS : "") + FONT_HEADERS)
 // The pages' fonts, from the book's own site (16 Dec 2026, no Google Fonts): the pinned
 // edition-integrations' fonts/ (woff2, fonts.css, OFL licences). Missing = a broken pin: fail.
-cpSync(join(import.meta.dirname, "..", ".quartz", "plugins", "edition-integrations", "fonts"), join(outDir, "static", "fonts"), { recursive: true })
+cpSync(
+  join(import.meta.dirname, "..", ".quartz", "plugins", "edition-integrations", "fonts"),
+  join(outDir, "static", "fonts"),
+  { recursive: true },
+)
 write(MARKER_PATH, JSON.stringify({ ...marker(facts), serves: SERVES }, null, 2) + "\n")
 
 // The catalog the portal reads (lib.mjs, "The book's catalog"). Frontmatter
