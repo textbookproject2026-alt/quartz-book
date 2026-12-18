@@ -78,7 +78,16 @@ check('Edit and History use the repo root (contentDir ""), not content/', () => 
   const repo = `https://github.com/${book.content.repo}`
   const branch = book.content.live_branch
   assert.ok(html.includes(`href="${repo}/edit/${branch}/${source}"`), "no Edit link")
-  assert.ok(html.includes(`href="${repo}/commits/${branch}/${source}"`), "no History link")
+  // History (v2): the book's /history on this page, its key from the repo-root path.
+  const key = source
+    .replace(/\.md$/i, "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+  assert.ok(html.includes(`history?page=${key}#f-page-${key}"`), "no History link")
+  assert.ok(html.includes(`data-path="${source}"`), "History's path isn't the repo-root one")
   assert.doesNotMatch(html, /\/edit\/[^/"]+\/content\//)
 })
 
