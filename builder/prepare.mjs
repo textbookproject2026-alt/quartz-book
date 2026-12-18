@@ -45,6 +45,7 @@ import {
   catFileTexts,
   CREDIT_OVERRIDES,
   hiddenNames,
+  aliasesOf,
   parsePublishes,
   PUBLISH_FORMAT,
   historyPageMarkdown,
@@ -333,10 +334,13 @@ try {
     // Who is never named in the history: the book's hidden people (credit-overrides.yml
     // `hide`, as on the contributors page), and anything like "Claude" or a bot (lib.mjs).
     let hide = []
+    let merge = []
     try {
-      hide = normaliseOverrides(
+      const overrides = normaliseOverrides(
         YAML.parse(readAt(liveRef ?? draftsRef ?? "HEAD", CREDIT_OVERRIDES) ?? "") ?? {},
-      ).hide
+      )
+      hide = overrides.hide
+      merge = overrides.merge
     } catch (err) {
       noteProblem(workDir, "history", `${CREDIT_OVERRIDES} can't be read (${err.message}).`)
     }
@@ -377,6 +381,7 @@ try {
           named,
           readTexts: catFileTexts(book),
           hidden: hiddenNames(hide),
+          aliases: aliasesOf(merge),
         }),
       }
     })
@@ -391,7 +396,14 @@ try {
       listedPeople.creators.push(...creatorsOf(fm))
       listedPeople.editors.push(...editorsOf(fm))
     }
-    history = historyData({ pages, releases, declined, hidden: hide, people: listedPeople })
+    history = historyData({
+      pages,
+      releases,
+      declined,
+      hidden: hide,
+      people: listedPeople,
+      merge,
+    })
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }

@@ -87,8 +87,9 @@ export function peopleOf(raw) {
       const name = String(item.name ?? '').trim();
       if (!name) return [];
       const orcid = ORCID.exec(String(item.orcid ?? '').trim())?.[1]?.toUpperCase();
-      const github = LOGIN.exec(String(item.github ?? '').trim())?.[1];
-      return [{ name, ...(orcid ? { orcid } : {}), ...(github ? { github } : {}) }];
+      // github: one login, or a list (a person's own account and one they share).
+      const logins = [...new Set(list(item.github).map((g) => LOGIN.exec(String(g ?? '').trim())?.[1]).filter(Boolean))];
+      return [{ name, ...(orcid ? { orcid } : {}), ...(logins.length ? { github: logins[0] } : {}), ...(logins.length > 1 ? { logins } : {}) }];
     }
     const name = String(item ?? '').trim();
     return name ? [{ name }] : [];
@@ -292,7 +293,7 @@ export function buildLedger({ contributions: items, overrides = {}, listed = [] 
       return { person, names: g.names, items: g.items };
     })
     .filter(({ person, names }) => !o.hide.some((h) => matches(person, h) || names.has(nameKey(h.replace(/^@/, '')))))
-    .filter(({ person, names }) => !listed.some((l) => (l.github && (person.github?.toLowerCase() === l.github.toLowerCase() || names.has(l.github.toLowerCase()))) || names.has(nameKey(l.name)) || nameKey(person.name) === nameKey(l.name)))
+    .filter(({ person, names }) => !listed.some((l) => (l.logins ?? (l.github ? [l.github] : [])).some((g) => person.github?.toLowerCase() === g.toLowerCase() || names.has(g.toLowerCase())) || names.has(nameKey(l.name)) || nameKey(person.name) === nameKey(l.name)))
     // A shared account named for listed people only ("Brandon Sommer and Caroline
     // Laschkolnig", both authors) is those people, already credited above.
     .filter(({ names }) => ![...names].some((n) => {
