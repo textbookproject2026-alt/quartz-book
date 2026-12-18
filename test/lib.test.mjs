@@ -111,6 +111,7 @@ test("the rendered config: contentDir is empty, and the per-book values come fro
     // The fixture registry has no analytics: no statistics. A book unless it says otherwise.
     statsUrl: "",
     statsHost: "",
+    statsNote: "",
     donateUrl: "",
     type: "book",
   })
@@ -963,10 +964,19 @@ test("statistics: the public dashboard, only for a live book", () => {
   const book = registry.books.find((b) => b.status === "live")
   const opts = bookOptions(registry, book, book.content.live_branch)
   assert.equal(opts.statsUrl, statsDashboard(registry))
+  assert.equal(opts.statsNote, "")
   assert.equal(opts.type, book.type ?? "book")
+  // Not counted yet: Book statistics is still in ⋯, greyed, saying why.
+  const counted = {
+    ...registry,
+    platform: { ...registry.platform, analytics: { plausible: p } },
+  }
+  const preview = bookOptions(counted, { ...book, status: "preview" }, book.content.live_branch)
+  assert.equal(preview.statsUrl, "https://plausible.io/confused4now.org")
+  assert.equal(preview.statsNote, "Counted once the book is live")
   assert.equal(
-    bookOptions(registry, { ...book, status: "preview" }, book.content.live_branch).statsUrl,
-    "",
+    bookOptions(counted, { ...book, sandbox: true }, book.content.live_branch).statsNote,
+    "Test books aren’t counted",
   )
 })
 
@@ -1118,7 +1128,6 @@ test("a test book (sandbox: true) is built like any book but never counted or in
   assert.equal(opts.testBook, true)
   assert.equal(opts.noindex, true)
   assert.equal(opts.plausibleScriptSrc, "")
-  assert.equal(opts.statsUrl, "")
   assert.equal(
     bookOptions(registry, { ...book, sandbox: false }, book.content.live_branch).testBook,
     false,
