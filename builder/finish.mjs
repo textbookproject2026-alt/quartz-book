@@ -6,6 +6,15 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { dirname, join, relative, sep } from "node:path"
 import YAML from "yaml"
 import {
+  COMPARE_ROUTES,
+  COMPARE_WORKER,
+  versionBase,
+  versionFile,
+  versionPageHtml,
+  versionTextFile,
+  versionUrl,
+} from "./history-pages.mjs"
+import {
   CATALOG_PATH,
   HISTORY_DIR,
   HOW_TO_COMMENT,
@@ -221,9 +230,57 @@ for (const file of walkFiles(outDir)) {
 // page's address as Quartz made it.
 const historyData = JSON.parse(readFileSync(join(workDir, "history-data.json"), "utf8"))
 const slugOfRel = new Map(pages.map((p) => [p.relPath, p.slug]))
+const guessedPath = new Map(historyData.pages.map((p) => [p.source, p.path]))
 for (const p of historyData.pages)
   if (slugOfRel.has(p.source)) p.path = slugUrl(slugOfRel.get(p.source))
 write(HISTORY_PATH, JSON.stringify(historyData) + "\n")
+
+// History v3: each version's page, the page's own HTML with its text as it was then
+// (history-pages.mjs), its text for /compare, and the Pages Function that draws
+// /compare. The /history grid's links were written with prepare.mjs's addresses:
+// made Quartz's own where they differ.
+const views = JSON.parse(readFileSync(join(workDir, "history-views.json"), "utf8"))
+const finalPath = new Map(historyData.pages.map((p) => [p.source, p.path]))
+let versionPages = 0
+for (const view of views) {
+  const path = finalPath.get(view.source) ?? view.path
+  const slug = slugOfRel.get(view.source)
+  const templateFile = slug && join(outDir, `${slug}.html`)
+  if (!templateFile || !existsSync(templateFile)) continue
+  const template = readFileSync(templateFile, "utf8")
+  const v = { ...view, path }
+  v.heads.forEach((h, i) => {
+    write(versionTextFile(view.source, h.id), h.text)
+    const html = versionPageHtml(template, v, i)
+    if (!html) return
+    write(decodeURIComponent(versionFile(path, h.id)), html)
+    // The newest also at <page>/v/latest (⋯ → History), its links its own address.
+    if (i === 0)
+      write(
+        decodeURIComponent(versionFile(path, "latest")),
+        versionPageHtml(template, v, i, versionUrl(path, "latest")),
+      )
+    versionPages++
+  })
+}
+const gridFile = join(outDir, "history.html")
+if (existsSync(gridFile)) {
+  let grid = readFileSync(gridFile, "utf8")
+  for (const [source, guessed] of guessedPath) {
+    const final = finalPath.get(source)
+    if (final && final !== guessed)
+      grid = grid.split(`"${versionBase(guessed)}/v/`).join(`"${versionBase(final)}/v/`)
+  }
+  writeFileSync(gridFile, grid)
+}
+if (versionPages) {
+  write("_worker.js/index.js", COMPARE_WORKER)
+  write(
+    "_worker.js/history-view.mjs",
+    readFileSync(new URL("./history-view.mjs", import.meta.url), "utf8"),
+  )
+  write("_routes.json", COMPARE_ROUTES)
+}
 
 // Each page's revision list, for the History panel.
 for (const { relPath, slug } of pages)

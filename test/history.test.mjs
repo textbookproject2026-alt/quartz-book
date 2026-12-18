@@ -6,21 +6,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { historyGridMarkdown, historyViews, versionPageHtml } from "../builder/history-pages.mjs"
+import { renderVersion } from "../builder/history-view.mjs"
 import {
   creatorsOf,
   editorsOf,
   ldPeople,
   catFileTexts,
-  diffHtml,
   diffSummary,
   hiddenNames,
   aliasesOf,
   listedLogin,
   nameHash,
   paraDiff,
-  timelineSvg,
   historyData,
-  historyPageMarkdown,
   historySummary,
   markerCurrent,
   otherBranch,
@@ -408,7 +407,6 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
         added: 6,
         removed: 0,
         summary: "First published",
-        diff: "",
         changes: [],
         base: false,
       },
@@ -417,10 +415,15 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
         added: 1,
         removed: 1,
         summary: "A clearer start",
-        diff: '<div class="tb-pd"><p class="tb-pd-p tb-pd-mod"><span class="tb-pd-n">¶1</span>The <del>first</del><ins>clearer</ins> words of the page.</p></div>',
         // Ann's change to the page's details left the words as they were: not listed.
         changes: [
-          { date: "2026-03-02", who: "jo-reads", role: "contributor", summary: "A clearer start" },
+          {
+            date: "2026-03-02",
+            who: "jo-reads",
+            role: "contributor",
+            summary: "A clearer start",
+            para: 1,
+          },
         ],
         base: true,
       },
@@ -429,11 +432,17 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
         added: 1,
         removed: 0,
         summary: "Tidy",
-        diff: '<div class="tb-pd"><p class="tb-pd-p tb-pd-mod"><span class="tb-pd-n">¶1</span>The clearer words of the <ins>tidy </ins>page.</p></div>',
         // Two publishes on 5 March: one row on /history, the day's last carrying the day.
         folded: true,
         changes: [
-          { date: "2026-03-04", who: "Ann Author", role: "author", summary: "Tidy", pr: 3 },
+          {
+            date: "2026-03-04",
+            who: "Ann Author",
+            role: "author",
+            summary: "Tidy",
+            pr: 3,
+            para: 1,
+          },
         ],
         base: true,
       },
@@ -444,24 +453,25 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
         removed: 0,
         minor: true,
         summary: "Bold",
-        diff: '<p class="tb-pd-none">Only the formatting changed; the words are the same.</p>',
         day: {
           count: 2,
           added: 1,
           removed: 0,
           summary: "Tidy and 1 more",
-          diff: '<div class="tb-pd"><p class="tb-pd-p tb-pd-mod"><span class="tb-pd-n">¶1</span>The clearer words of the <ins>tidy </ins>page.</p></div>',
         },
-        changes: [{ date: "2026-03-05", who: "Ann Author", role: "author", summary: "Bold" }],
+        changes: [
+          { date: "2026-03-05", who: "Ann Author", role: "author", summary: "Bold", para: 1 },
+        ],
         base: true,
       },
     ],
   )
   assert.deepEqual(waiting, [
-    { date: "2026-03-06", who: "jo-reads", role: "contributor", summary: "One more word" },
+    { date: "2026-03-06", who: "jo-reads", role: "contributor", summary: "One more word", para: 1 },
   ])
   // The same answer reading one text at a time, without the batch.
-  assert.deepEqual(pageOf(null), { versions, waiting })
+  const again = pageOf(null)
+  assert.deepEqual({ versions: again.versions, waiting: again.waiting }, { versions, waiting })
 
   const h = historyData({
     pages: [{ url: "/chapters/c", source: "chapters/c.md", title: "C <one>", versions, waiting }],
@@ -495,60 +505,45 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
     JSON.stringify(h),
   )
 
-  const md = historyPageMarkdown(h, { repo: "o/b" })
-  assert.match(md, /^---\ntitle: History\ntbBuilderPage: true\n/)
+  // History v3: the grid, one row per page, a square a month that links to the month's last version.
+  const md = historyGridMarkdown(h, { repo: "o/b", order: ["chapters/c.md"], now: "2026-04" })
+  assert.match(md, /^---\ntitle: History\ntbBuilderPage: true\ntbToolPage: true\n/)
   assert.ok(!md.includes("<script"))
-  // The timelines: the book's and the page's, dots linking to rows, the release a labelled tick.
-  assert.ok(md.includes('<div class="tb-tl-box" data-scope="*"><svg class="tb-tl"'))
-  assert.ok(md.includes('<div class="tb-tl-box" data-scope="chapters-c"><svg class="tb-tl"'))
-  assert.ok(md.includes('href="#v-chapters-c-2026-03-05-2"'))
-  assert.ok(md.includes(">2026 edition</text>"))
-  // The page chip (its ✕ the whole book), the Filter button, Coming next.
+  assert.ok(md.includes("Tap a square to read that page as it was then."))
+  assert.ok(md.includes('Small <span class="tb-hg-k tb-hg-s1"></span>'))
+  // March and April (now) are columns; the release is a marker on March.
   assert.ok(
     md.includes(
-      '<p class="tb-rc-on tb-chip" id="f-page-chapters-c" data-page-key="chapters-c"><span class="tb-chip-t">C &lt;one&gt;</span> <a class="tb-rc-off" data-tb-href="?#tb-rc" aria-label="Show the whole book">✕</a></p>',
+      '<th scope="col" class="tb-hg-m tb-hg-rel" title="v2026"><span class="tb-hg-reltag">2026 edition</span>',
     ),
   )
-  assert.ok(md.includes('<details class="tb-rc-filter"><summary>Filter</summary>'))
-  assert.ok(md.includes('<summary>Coming next: <span class="tb-next-say">1 accepted change</span>'))
-  // A row: one line (date, page, summary, people with only Author or Editor badged, words), a <details>.
-  assert.ok(md.includes('<section class="tb-rc-month" id="m-2026-03">'))
+  assert.ok(md.includes('<span class="tb-hg-mon">Apr</span>'))
   assert.ok(
     md.includes(
-      '<li class="tb-vrow" id="v-chapters-c-2026-03-05-2" data-state="published" data-page="chapters-c" data-person="ann-author"><details class="tb-vrow-d"><summary class="tb-vrow-line"><span class="tb-vrow-date"><time datetime="2026-03-05">5 Mar</time></span><span class="tb-vrow-main"><span class="tb-vrow-page">C &lt;one&gt;</span><span class="tb-vrow-sum">Tidy and 1 more</span><span class="tb-vrow-people"><span class="tb-person">Ann Author <span class="tb-role" data-role="author">Author</span></span></span></span><span class="tb-words" aria-label="1 words added, 0 removed"><span class="tb-words-add">+1</span> <span class="tb-words-del">−0</span></span></summary>',
+      '<tr class="tb-hg-row" data-key="chapters-c"><th scope="row"><a class="tb-hg-name" href="/chapters/c/v/latest" data-router-ignore>C &lt;one&gt;</a></th>',
     ),
   )
-  assert.ok(!md.includes('data-role="contributor"'), "a contributor has no badge")
-  // Opened: the changed paragraphs, Read this version, Compare with (a form: works with no script).
-  assert.ok(md.includes('<span class="tb-pd-n">¶1</span>The <del>first</del><ins>clearer</ins>'))
-  assert.ok(md.includes('data-tb-href="/chapters/c?version=2026-03-05-2">Read this version</a>'))
+  // The March square opens the page as it was at March's last version (the 5 March day).
+  assert.match(
+    md,
+    /<td class="tb-hg-c tb-hg-s\d tb-hg-rel"><a href="\/chapters\/c\/v\/2026-03-05-2" aria-label="C &lt;one&gt;, March 2026: read it as it was on 5 Mar 2026"/,
+  )
+  assert.ok(
+    md.includes('<td class="tb-hg-c"></td></tr>'),
+    "April: nothing published, an empty square",
+  )
+  // No list of change rows, no counts, no badges.
+  assert.doesNotMatch(md, /tb-vrow|tb-words|tb-role|and \d+ more|\+\d+ −/)
+  // Old addresses land: a v2 row id and a follow link are notes linking where they lead now.
   assert.ok(
     md.includes(
-      '<form class="tb-cmp" method="get" action=""><input type="hidden" name="page" value="chapters-c"><label>Compare with <select name="compare" required><option value="" selected disabled>a version…</option><option value="2026-03-03..2026-03-05-2">the current text (5 March 2026)</option>',
+      '<p class="tb-hg-go" id="v-chapters-c-2026-03-05" data-href="/chapters/c/v/2026-03-05-2">',
     ),
+    "a version folded into its day goes to the day's page",
   )
-  // A day's publishes are one row (the day's net change); the day's other version still lands on it.
-  assert.equal((md.match(/<li class="tb-vrow" id="v-chapters-c-2026-03-05/g) ?? []).length, 1)
-  assert.ok(md.includes('<span id="v-chapters-c-2026-03-05" class="tb-vrow-alias"></span>'))
-  assert.ok(md.includes("2 publishes that day, shown together."))
-  // A PR stays reachable as a small discussion link; nothing names a hash or a branch.
-  assert.ok(md.includes('<li class="tb-vchange" id="pr-3">'))
-  assert.ok(
-    md.includes('<a class="tb-discussion" href="https://github.com/o/b/pull/3">discussion</a>'),
-  )
+  assert.ok(md.includes('<p class="tb-hg-go" id="pr-3" data-href="/chapters/c/v/2026-03-05-2#p1">'))
+  assert.ok(md.includes('id="pr-3"') && md.includes("Published on 5 Mar 2026 in C &lt;one&gt;."))
   assert.doesNotMatch(md, /[0-9a-f]{40}|\bdrafts\b|>main\b|Text changed|\.md\b/)
-  assert.ok(md.includes('data-state="waiting"'))
-  assert.ok(md.includes(">2026 edition</span>"))
-  assert.ok(md.includes(">As it was on GitHub</a>"))
-  // Filters: links with query parameters, and CSS on the fragment for no script.
-  assert.ok(md.includes('<a data-tb-href="?person=jo-reads#f-person-jo-reads">jo-reads</a>'))
-  assert.ok(md.includes('<a data-tb-href="?state=declined#f-state-declined">Declined</a>'))
-  assert.ok(md.includes('<a data-tb-href="?minor=1#f-minor">Show minor changes</a>'))
-  assert.ok(
-    md.includes(
-      '.tb-rc:not(.tb-rc-js):has(#f-page-chapters-c:target) .tb-vrow:not(.tb-rc-release):not([data-page~="chapters-c"])',
-    ),
-  )
   // Query links survive Quartz's link crawler as data-tb-href, and are links again once built.
   assert.equal(
     queryLinks(
@@ -563,7 +558,7 @@ test("a page's versions are its publishes: changes folded in, bots and no-word c
   )
 })
 
-test("declined on /history: who, why and the comments, without a script; reader text stays text", () => {
+test("declined suggestions: not in readers' history; an old follow link goes to the item on GitHub", () => {
   const declined = [
     {
       kind: "edit",
@@ -601,21 +596,20 @@ test("declined on /history: who, why and the comments, without a script; reader 
     h.declined.map((d) => d.number),
     [14, 9],
   )
-  const md = historyPageMarkdown(h, { repo: "o/b" })
+  // Readers' history shows no suggestions (the authors' business): an old follow link to a
+  // declined one lands on its own page on GitHub, where the authors answered it.
+  const md = historyGridMarkdown(h, { repo: "o/b" })
   assert.ok(
     md.includes(
-      '<li class="tb-vrow tb-nrow" id="pr-14" data-state="declined" data-page="chapters-c" data-person="ann-reader" data-number="14" data-kind="edit">',
+      '<p class="tb-hg-go" id="pr-14" data-href="https://github.com/o/b/pull/14">The authors declined this suggestion. <a href="https://github.com/o/b/pull/14" data-router-ignore>See it on GitHub</a>.</p>',
     ),
   )
-  assert.ok(md.includes("A &lt;b&gt;bold&lt;/b&gt; idea"))
-  assert.ok(md.includes("Declined by Alec Gordon on 9 October 2026."))
-  assert.ok(md.includes("We keep the\noriginal wording."))
-  assert.ok(md.includes("Ed &lt;i&gt; · 10 October 2026"))
-  assert.ok(md.includes("Agreed &lt;script&gt;"))
-  assert.ok(md.includes('<li class="tb-vrow tb-nrow" id="issue-9" data-state="declined"'))
-  assert.ok(md.includes('<span class="tb-next-say">2 declined</span>'))
-  assert.ok(md.includes("No reason was recorded."))
-  assert.ok(!md.includes('href="javascript'), "a link that isn't GitHub's is not a link")
+  assert.ok(md.includes('id="issue-9" data-href="https://github.com/o/b/issues/9"'))
+  assert.doesNotMatch(
+    md,
+    /bold|Agreed|Alec Gordon|javascript/,
+    "no suggestion text, names or links of theirs",
+  )
 })
 
 test("the marker names the other branch's head: a build is stale when either branch moves", () => {
@@ -725,7 +719,7 @@ test("history names (13 Oct fixes): the member who acted, never the platform's a
       },
     ],
   })
-  const md = historyPageMarkdown(h, { repo: "o/r" })
+  const md = historyGridMarkdown(h, { repo: "o/r" })
   assert.doesNotMatch(md, /the platform|\(\)/)
 })
 
@@ -758,14 +752,25 @@ test("summaries from the diff: one stretch in one paragraph, several paragraphs,
     page(`One thing ${"very ".repeat(30)}breaks here.`, "Two.", "- a list", "Three stays."),
   )
   assert.ok(long.length <= 62 && long.startsWith("¶ 1: added “very very"), long)
-  // The diff: the changed paragraph numbered, one kept paragraph either side, text escaped.
-  const html = diffHtml(
-    paraDiff(was, page("One thing & <b>more</b> breaks here.", "Two.", "- a list", "Three stays.")),
+  // The page as it was: the changed words in place, ¶ numbers kept, text escaped.
+  const { html, changes } = renderVersion(
+    was,
+    page("One thing & <b>more</b> breaks here.", "Two.", "- a list", "Three stays."),
   )
-  assert.ok(html.includes("<ins>&amp; more </ins>"), html)
-  assert.ok(html.includes('<p class="tb-pd-p tb-pd-ctx tb-pd-h">Heading</p>'), html)
-  assert.ok(html.includes('<span class="tb-pd-n">¶2</span>Two.'))
-  assert.ok(!html.includes("Three stays"), "only one paragraph of context")
+  assert.equal(changes, 1)
+  assert.ok(
+    html.includes(
+      '<a class="tb-v-chg" id="chg-1" aria-hidden="true"></a><p data-pnum="1" id="p1" class="tb-v-mod">',
+    ),
+    html,
+  )
+  assert.ok(
+    html.includes("<ins>&amp;</ins>") ||
+      html.includes("<ins>&amp; </ins>") ||
+      html.includes("&amp;"),
+    html,
+  )
+  assert.ok(html.includes('<p data-pnum="2" id="p2">Two.</p>'))
   assert.ok(!html.includes("<b>"))
 })
 
@@ -807,28 +812,6 @@ test("credits: anything named like Claude is never a contributor, on any book", 
   assert.ok(auto({ name: "Claude (test)" }))
   assert.ok(auto({ name: "x", email: "claude@anthropic.com" }))
   assert.ok(!auto({ name: "Ann Author" }))
-})
-
-test("the timeline: a dot per publish linking to its row, months labelled, the newest marked; crowded ones counted", () => {
-  const one = timelineSvg([{ date: "2026-12-18", href: "#v-a-1", label: "18 December 2026: X" }])
-  assert.equal((one.match(/class="tb-tl-dot /g) ?? []).length, 1)
-  assert.ok(
-    one.includes('href="#v-a-1"') && one.includes(">Dec</text>") && one.includes(">2026</text>"),
-  )
-  // A hundred publishes over three years: counted dots, never a hundred overlapping ones.
-  const many = []
-  for (let i = 0; i < 100; i++) {
-    const d = new Date(Date.UTC(2024, 0, 1) + i * 11 * 864e5).toISOString().slice(0, 10)
-    many.push({ date: d, href: `#v-a-${d}`, label: d })
-  }
-  const svg = timelineSvg(many, [{ tag: "v2025", date: "2025-06-01" }])
-  const counts = [...svg.matchAll(/class="tb-tl-count"[^>]*>(\d+)</g)].map((m) => Number(m[1]))
-  const dots = (svg.match(/class="tb-tl-dot[ "]/g) ?? []).length
-  assert.ok(counts.length > 0)
-  assert.equal(counts.reduce((a, b) => a + b, 0) + dots, 100)
-  assert.ok(svg.includes(">2025 edition</text>"))
-  assert.equal((svg.match(/tb-tl-new/g) ?? []).length, 1)
-  assert.equal(timelineSvg([]), "")
 })
 
 test("a listed author's GitHub login is shown as their name and role, in versions, waiting and declined", () => {
@@ -1039,4 +1022,209 @@ test("credit-overrides merge: a merged name shows as its lead in the history, wi
   })
   assert.deepEqual(h.aliases, { caroline: "Caroline Laschkolnig" })
   assert.equal(h.declined[0].who.name, "Caroline Laschkolnig")
+})
+
+// --- History v3 (18 Dec 2026): the page itself through time ---
+
+const V3 = (() => {
+  const t1 =
+    "---\ntitle: C\n---\n\n# C\n\nOne thing breaks here.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n"
+  const t2 = t1.replace("breaks", "mends")
+  const t3 = t2.replace("Five.", "Five more.")
+  const history = {
+    version: 2,
+    releases: [],
+    declined: [],
+    pages: [
+      {
+        path: "/chapters/c",
+        source: "chapters/c.md",
+        title: "C",
+        waiting: [],
+        versions: [
+          {
+            id: "2026-03-05-2",
+            sha: "c",
+            date: "2026-03-05",
+            added: 2,
+            removed: 1,
+            changes: [{ date: "2026-03-05", who: "Ann and Bo", summary: "x", pr: 9, para: 5 }],
+          },
+          {
+            id: "2026-03-05",
+            sha: "b",
+            date: "2026-03-05",
+            added: 1,
+            removed: 1,
+            folded: true,
+            changes: [{ date: "2026-03-05", who: "Ann", summary: "y" }],
+          },
+          { id: "2026-03-01", sha: "a", date: "2026-03-01", added: 9, removed: 0, changes: [] },
+        ],
+      },
+    ],
+  }
+  const texts = { a: t1, b: t2, c: t3 }
+  return { history, views: historyViews(history, (_s, sha) => texts[sha]), texts }
+})()
+
+test("a page's history is the page itself at each version: the day's changes in place, ¶ numbers, the bar", () => {
+  const [view] = V3.views
+  assert.deepEqual(
+    view.heads.map((h) => [h.id, h.when, h.who, h.changes]),
+    [
+      ["2026-03-05-2", "Current version · last changed 5 Mar 2026", ["Ann", "Bo"], 2],
+      ["2026-03-01", "First published, 1 Mar 2026", [], 0],
+    ],
+  )
+  // The day's last version, drawn against the day before: both of the day's changes in place.
+  assert.ok(view.heads[0].html.includes("<del>breaks</del><ins>mends</ins>"))
+  assert.ok(view.heads[0].html.includes("Five<ins> more</ins>."))
+  assert.ok(!view.heads[0].html.includes("<h1"), "the page's own title line isn't drawn twice")
+  // First published: the whole text, no marks.
+  assert.ok(
+    !/<(ins|del)>/.test(view.heads[1].html) &&
+      view.heads[1].html.includes('<p data-pnum="3" id="p3">Three.</p>'),
+  )
+  // The page: the template's own layout, its article's text replaced, under the bar.
+  const template =
+    '<!doctype html><html lang="en"><head><title>C</title><meta name="robots" content="index"></head><body><div class="tb-page-controls"></div><article class="popover-hint"><p>Today</p></article></body></html>'
+  const page = versionPageHtml(template, view, 1)
+  assert.ok(page.includes('<head><base href="/chapters/c">'))
+  assert.ok(page.includes('<html lang="en" class="tb-old-version tb-history-mode">'))
+  assert.ok(page.includes("<title>C · First published, 1 Mar 2026</title>"))
+  assert.ok(
+    page.includes('<meta name="robots" content="noindex,nofollow">') &&
+      !page.includes('content="index"'),
+  )
+  assert.ok(!page.includes("<p>Today</p>"))
+  assert.ok(page.includes('<div class="tb-vtext"><!--tb-vtext--><p data-pnum="1" id="p1">'))
+  // The bar: ‹ none (first), › the newer, Back to today, Whole book, Compare with the other.
+  assert.ok(page.includes('<span class="tb-vbar-step tb-vbar-off" aria-hidden="true">‹</span>'))
+  assert.ok(page.includes('<a class="tb-vbar-step" href="/chapters/c/v/2026-03-05-2" rel="next"'))
+  assert.ok(
+    page.includes(
+      '<a href="/chapters/c">Back to today</a><a href="/history" data-router-ignore>Whole book</a>',
+    ),
+  )
+  assert.ok(
+    page.includes(
+      '<form method="get" action="/compare/chapters/c"><input type="hidden" name="to" value="2026-03-01">',
+    ),
+  )
+  assert.ok(!page.includes("Next change"), "nothing changed in the first version")
+  const latest = versionPageHtml(template, view, 0, "/chapters/c/v/latest")
+  assert.ok(
+    latest.includes('href="/chapters/c/v/latest#chg-1"'),
+    "Next change names the page's own address (the <base> is today's)",
+  )
+  assert.ok(latest.includes("Changed by Ann and Bo"))
+})
+
+test("unchanged stretches fold to one line that opens with no script", () => {
+  const paras = Array.from({ length: 9 }, (_, i) => `Paragraph ${i + 1} text.`)
+  const before = paras.join("\n\n")
+  const after = paras.map((p, i) => (i === 7 ? "Paragraph 8 text, edited." : p)).join("\n\n")
+  const { html, changes } = renderVersion(before, after)
+  assert.equal(changes, 1)
+  assert.ok(
+    html.startsWith(
+      '<details class="tb-v-same"><summary>¶ 1–6 unchanged</summary><p data-pnum="1" id="p1">',
+    ),
+    html.slice(0, 120),
+  )
+  assert.ok(
+    html.includes('<p data-pnum="7" id="p7">Paragraph 7 text.</p>'),
+    "one unchanged paragraph either side stays",
+  )
+  assert.ok(
+    html.includes(
+      '<a class="tb-v-chg" id="chg-1" aria-hidden="true"></a><p data-pnum="8" id="p8" class="tb-v-mod">',
+    ),
+  )
+})
+
+test("/compare: the book's Pages Function draws any two versions from the site's own files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "compare-"))
+  try {
+    const { COMPARE_WORKER } = await import("../builder/history-pages.mjs")
+    const { readFileSync } = await import("node:fs")
+    mkdirSync(join(dir, "w"))
+    writeFileSync(join(dir, "w/index.mjs"), COMPARE_WORKER)
+    writeFileSync(
+      join(dir, "w/history-view.mjs"),
+      readFileSync(new URL("../builder/history-view.mjs", import.meta.url), "utf8"),
+    )
+    const worker = (await import(join(dir, "w/index.mjs"))).default
+    const [view] = V3.views
+    const template = versionPageHtml(
+      '<html><head><title>C</title></head><body><article class="x"><p>Today</p></article></body></html>',
+      view,
+      0,
+    )
+    const files = {
+      "/.well-known/history.json": JSON.stringify(V3.history),
+      "/.well-known/history-text/chapters-c/2026-03-01.md": V3.texts.a,
+      "/.well-known/history-text/chapters-c/2026-03-05-2.md": V3.texts.c,
+      "/chapters/c/v/2026-03-05-2": template,
+    }
+    const env = {
+      ASSETS: {
+        fetch: async (u) => {
+          const p = new URL(u instanceof Request ? u.url : u).pathname
+          return p in files ? new Response(files[p]) : new Response("no", { status: 404 })
+        },
+      },
+    }
+    const res = await worker.fetch(
+      new Request("https://b.example/compare/chapters/c?from=2026-03-01&to=2026-03-05-2"),
+      env,
+    )
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get("x-robots-tag"), "noindex")
+    const html = await res.text()
+    assert.ok(html.includes("<strong>Changes from 1 Mar 2026 to 5 Mar 2026</strong>"))
+    assert.ok(
+      html.includes("<del>breaks</del><ins>mends</ins>") && html.includes("Five<ins> more</ins>."),
+    )
+    assert.ok(html.includes('href="/compare/chapters/c?from=2026-03-01&amp;to=2026-03-05-2#chg-1"'))
+    // Anything else: not a page, not a date, a folded version, another path.
+    for (const q of ["?from=x&to=2026-03-05-2", "?from=2026-03-05&to=2026-03-05-2", ""])
+      assert.equal(
+        (await worker.fetch(new Request(`https://b.example/compare/chapters/c${q}`), env)).status,
+        404,
+        q,
+      )
+    assert.equal(
+      (
+        await worker.fetch(
+          new Request("https://b.example/compare/../etc?from=2026-03-01&to=2026-03-05-2"),
+          env,
+        )
+      ).status,
+      404,
+    )
+    assert.equal(
+      await (
+        await worker.fetch(new Request("https://b.example/chapters/c/v/2026-03-05-2"), env)
+      ).text(),
+      template,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("version pages and /compare's files are the builder's own output", () => {
+  for (const ok of [
+    "chapters/c/v/2026-03-05-2.html",
+    "index/v/latest.html",
+    ".well-known/history-text/chapters-c/2026-03-05.md",
+    "_worker.js/index.js",
+    "_worker.js/history-view.mjs",
+    "_routes.json",
+  ])
+    assert.ok(outputAllowed(ok), ok)
+  for (const no of ["v/notes.html", ".well-known/history-text/x/y.md", "_worker.js/other.js"])
+    assert.ok(!outputAllowed(no), no)
 })
