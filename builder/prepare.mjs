@@ -384,7 +384,14 @@ try {
     // App; the build has no GitHub access of its own. Without an answer the history
     // still builds, and the page's script asks again when it is opened.
     const declined = facts.revisionEndpoint ? await fetchDeclined(facts.revisionEndpoint) : []
-    history = historyData({ pages, releases, declined, hidden: hide })
+    // Every page's listed people, for the logins they sign in with.
+    const listedPeople = { creators: [...bookPeople.creators], editors: [...bookPeople.editors] }
+    for (const { text } of info) {
+      const fm = frontOf(text)
+      listedPeople.creators.push(...creatorsOf(fm))
+      listedPeople.editors.push(...editorsOf(fm))
+    }
+    history = historyData({ pages, releases, declined, hidden: hide, people: listedPeople })
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }
