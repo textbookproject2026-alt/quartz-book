@@ -43,6 +43,7 @@ import {
   linkDois,
   referenceTags,
   tableLayout,
+  queryLinks,
 } from "./lib.mjs"
 import { citeData } from "./citations.mjs"
 import {
@@ -177,6 +178,8 @@ for (const file of walkFiles(outDir)) {
   html = linkDois(html)
   // Tables and external links that read on a phone (lib.mjs, tableLayout).
   html = tableLayout(html)
+  // Links with a query (/history's filters, Changes): Quartz's link crawler would drop the "?".
+  html = queryLinks(html)
   const meta = metaBySlug.get(slug)
   if (meta) {
     const relPath = relPathOf.get(slug)

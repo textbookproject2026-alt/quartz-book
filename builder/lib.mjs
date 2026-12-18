@@ -1,6 +1,7 @@
 // The builder's decisions, as pure functions (BOOK-ONE-TO-QUARTZ §0). Everything
 // that reads the disk or runs a process is in prepare.mjs and finish.mjs; this
 // file is what test/ exercises.
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
@@ -2558,19 +2559,23 @@ export function contributorsBackMatter(contributors) {
 }
 
 // ---------------------------------------------------------------------------
-// Version history (batch 2a, Part B): what readers see as plain states,
-// Published (on the live branch), Being edited (on drafts, not yet published)
-// and Proposed (open proposals and notes, asked for at view time from the
-// function's /api/history), with the book's releases (its v* tags) as
-// milestones; and since batch 2c Declined (proposals, notes and suggestions the
-// authors closed, with the reason, from the function at build time and again at
-// view time). prepare.mjs reads git; these functions shape it. Deterministic: no
+// Version history (history redesign, 18 Dec 2026): what a reader saw is a publish,
+// not a commit. A page's version is one first-parent commit on the live branch that
+// changed its text: Publish all's merge (the commits it brings over), Publish
+// chapter's commit (the drafts commits its Publishes-commit: lines name) or a
+// direct commit. Each version keeps only its date, the people behind the changes
+// folded into it with their summaries, and its size in words; one whose words
+// didn't change is minor. What is accepted on drafts and not yet published waits.
+// Bots, merges, generated files and changes that left the text as it was are never
+// entries. Open proposals and notes come from the function's /api/history at view
+// time; declined ones from it at build time and again at view time. prepare.mjs
+// reads git through pageHistory(); historyData() shapes the file. Deterministic: no
 // timestamp of the build's own, no build head.
 
 export const HISTORY_PATH = ".well-known/history.json"
 /** The builder's book history page, /history, beside /how-to-comment. */
 export const HISTORY_PAGE = "history"
-export const HISTORY_VERSION = 1
+export const HISTORY_VERSION = 2
 
 const STOCK = [
   [/^Edit ¶(\d+) of \S+$/, (m) => `Paragraph ${m[1]} changed`],
@@ -2578,6 +2583,11 @@ const STOCK = [
   [/^(?:Import|Bring in) \S+\.md from .*$/, () => "Brought in from a document"],
   [/^(?:Update|Edit) \S+\.md$/i, () => "Text changed"],
   [/^(?:Create|Add) \S+\.md$/i, () => "First published"],
+  // The author site's own message: its words in brackets, if the author gave any.
+  [
+    /^Edit “[^”]*”(?: \((.+)\))?$/,
+    (m) => (m[1] ? m[1][0].toUpperCase() + m[1].slice(1) : "Text changed"),
+  ],
 ]
 const CONVENTIONAL =
   /^(?:chore|fix|docs|feat|refactor|style|test|build|ci|perf)(?:\([^)]*\))?!?:\s+/i
@@ -2627,35 +2637,291 @@ export function roleOf(rev, { creators = [], editors = [] } = {}) {
   return "contributor"
 }
 
+/** A page's text as compared for "did it change at all": line ends, trailing spaces and final blank lines aside. */
+const sameText = (a, b) => {
+  const norm = (t) =>
+    String(t ?? "")
+      .replace(/\r\n/g, "\n")
+      .replace(/[ \t]+$/gm, "")
+      .replace(/\n+$/, "")
+  return norm(a) === norm(b)
+}
+
 /**
- * /.well-known/history.json. `files`: { path: { published, drafts, releases } }
- * from prepare.mjs (revisions, newest first, with their message bodies; releases
- * { tag: the page's version sha at that tag, or null }). `pages`: { path: { url,
- * title, people: { creators, editors } } }. `releases`: [{ tag, date, commit }].
- * `declined`: the function's declined items (public fields), kept as they are.
+ * The words a reader sees on a page: its body without front matter, Markdown marks,
+ * link targets, embeds, tags, comments or block ids. Bold turned to italic is the
+ * same words; a word changed, added or removed is not.
  */
-export function historyData({ files, pages, releases, declined = [] }) {
-  // A file named in a summary reads as its page's title ("chapter-01.md" -> "Chapter 1").
-  const titles = new Map()
-  for (const [path, p] of Object.entries(pages)) {
-    titles.set(path, p.title)
-    if (!titles.has(path.split("/").pop())) titles.set(path.split("/").pop(), p.title)
+export const renderedWords = (md) =>
+  String(md ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/, "")
+    .replace(/%%[\s\S]*?%%/g, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/!\[\[[^\]]*\]\]/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, "$2")
+    .replace(/\[\[([^\]]*)\]\]/g, (_m, t) => t.split("/").pop().replace(/#/g, " "))
+    .replace(/\[\^[^\]]*\](?!:)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s\^[A-Za-z0-9-]+[ \t]*$/gm, " ")
+    .match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
+
+/** Longest common subsequence's length, two rows at a time. */
+const lcsLength = (x, y) => {
+  let prev = new Uint32Array(y.length + 1)
+  let row = new Uint32Array(y.length + 1)
+  for (let i = 1; i <= x.length; i++) {
+    for (let j = 1; j <= y.length; j++)
+      row[j] = x[i - 1] === y[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], row[j - 1])
+    ;[prev, row] = [row, prev]
   }
-  const named = (s) => s.replace(/[\w./-]+\.md\b/g, (f) => titles.get(f) ?? f)
-  const entry = (people, source) => (r) => {
-    const { summary, pr, issue } = historySummary(r.message, r.body)
+  return prev[y.length]
+}
+const MAX_CELLS = 2e7
+
+/** A version's size: words added and removed, as a reader would count them. Texts, or their renderedWords. */
+export function wordChange(before, after) {
+  const a = Array.isArray(before) ? before : renderedWords(before)
+  const b = Array.isArray(after) ? after : renderedWords(after)
+  let s = 0
+  while (s < a.length && s < b.length && a[s] === b[s]) s++
+  let ea = a.length
+  let eb = b.length
+  while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) {
+    ea--
+    eb--
+  }
+  const x = a.slice(s, ea)
+  const y = b.slice(s, eb)
+  let common = 0
+  if (x.length && y.length) {
+    if (x.length * y.length <= MAX_CELLS) common = lcsLength(x, y)
+    else {
+      // ponytail: a rewrite this large counts shared words in any order (an upper
+      // bound of the real overlap), so its +/− may be a little low.
+      const n = new Map()
+      for (const w of x) n.set(w, (n.get(w) ?? 0) + 1)
+      for (const w of y) if (n.get(w) > 0) n.set(w, n.get(w) - 1, common++)
+    }
+  }
+  return { added: y.length - common, removed: x.length - common }
+}
+
+/**
+ * Reads many `<rev>:<path>` texts from the book in one `git cat-file --batch`:
+ * a Map of each to its text, or null where that commit has no such file.
+ */
+export const catFileTexts = (dir) => (requests) => {
+  const want = [...new Set(requests)]
+  const out = new Map()
+  if (!want.length) return out
+  const buf = execFileSync("git", ["-C", dir, "cat-file", "--batch"], {
+    input: want.join("\n") + "\n",
+    maxBuffer: 1 << 30,
+  })
+  let at = 0
+  for (const req of want) {
+    const nl = buf.indexOf(10, at)
+    const head = buf.toString("utf8", at, nl)
+    at = nl + 1
+    const m = /^[0-9a-f]+ (\w+) (\d+)$/.exec(head)
+    if (!m) {
+      out.set(req, null) // "<req> missing" or "ambiguous"
+      continue
+    }
+    const size = Number(m[2])
+    out.set(req, m[1] === "blob" ? buf.toString("utf8", at, at + size).trim() : null)
+    at += size + 1
+  }
+  return out
+}
+
+/** A Publish chapter commit's drafts commits: its "Publishes-commit: <sha>" lines. */
+export const publishedCommits = (body = "") =>
+  [...String(body).matchAll(/^Publishes-commit: ([0-9a-f]{40})$/gm)].map((m) => m[1])
+
+/** `git log --first-parent -z --format=%x1e%H%x1f%P%x1f%cI%x1f%B <live>`: sha -> { parents, date, body }. */
+export const PUBLISH_FORMAT = "%x1e%H%x1f%P%x1f%cI%x1f%B"
+export function parsePublishes(text) {
+  const out = new Map()
+  for (const record of String(text).split("\x1e").slice(1)) {
+    const [sha, parents = "", date = "", body = ""] = record.replace(/\x00$/, "").split("\x1f")
+    out.set(sha.trim(), { parents: parents.split(" ").filter(Boolean), date, body })
+  }
+  return out
+}
+
+/**
+ * One page's published versions, oldest first, and what is accepted on drafts and
+ * waiting for the next publish, from git. `git(...args)` runs git in the book;
+ * `publishes` is parsePublishes of the live branch; `info` parseCommitInfo of both
+ * branches; `named(summary)` says file names as page titles. A change by a bot or
+ * App is dropped unless it carries a person (revisionAuthor). Inside a publish whose
+ * words changed, a change that left the words as they were is dropped too.
+ */
+export function pageHistory({
+  git,
+  file,
+  liveRef,
+  draftsRef,
+  publishes,
+  info,
+  automation,
+  members,
+  people,
+  named = (s) => s,
+  readTexts = null,
+}) {
+  const follow = liveRef
+    ? parseFollowLog(
+        git(
+          "log",
+          "--first-parent",
+          "--follow",
+          "-M",
+          "--name-status",
+          "-z",
+          "--format=%x1e%H",
+          liveRef,
+          "--",
+          file,
+        ),
+      ).reverse()
+    : []
+  const paths = [...new Set([file, ...follow.map((r) => r.path)])]
+  const log = (...args) =>
+    git("log", "--no-merges", "--format=%H", ...args, "--", ...paths)
+      .split("\n")
+      .filter(Boolean)
+  const touched = new Set(log(...[liveRef, draftsRef].filter(Boolean)))
+  // Every text this page's history may need, read in one go (readTexts: catFileTexts);
+  // anything else, or everything without it, one `git show` at a time.
+  const texts = readTexts
+    ? readTexts([
+        ...follow.map((r) => `${r.sha}:${r.path}`),
+        ...[...touched].flatMap((s) => paths.flatMap((p) => [`${s}:${p}`, `${s}^:${p}`])),
+        ...[liveRef, draftsRef].filter(Boolean).map((r) => `${r}:${file}`),
+      ])
+    : new Map()
+  const show = (ref, path) => {
+    const key = `${ref}:${path}`
+    if (!texts.has(key)) {
+      let t = null
+      try {
+        t = git("show", key)
+      } catch {
+        /* not there in that commit */
+      }
+      texts.set(key, t)
+    }
+    return texts.get(key)
+  }
+  const wordsOf = new Map()
+  const words = (t) => {
+    if (!wordsOf.has(t)) wordsOf.set(t, renderedWords(t))
+    return wordsOf.get(t)
+  }
+  const textAt = (sha) => {
+    for (const p of paths) {
+      const t = show(sha, p)
+      if (t !== null) return t
+    }
+    return ""
+  }
+  /** A commit that changed this page's words (not only its details or layout). */
+  const changedWords = (sha) => {
+    const w = wordChange(words(textAt(`${sha}^`)), words(textAt(sha)))
+    return w.added + w.removed > 0
+  }
+  const change = (sha) => {
+    const c = info.get(sha)
+    if (!c) return null
+    const rev = { sha, date: c.date, ...revisionAuthor(c, automation, members) }
+    if (rev.automation) return null
+    const { summary, pr, issue } = historySummary(c.subject, c.body)
     return {
-      sha: r.sha,
-      date: dateOnly(r.date),
-      who: r.automation ? "" : r.who,
-      role: roleOf(r, people),
+      ...(rev.reader ? { sha } : {}),
+      date: dateOnly(c.date),
+      who: rev.who,
+      role: roleOf(rev, people),
       summary: named(summary),
       ...(pr ? { pr } : {}),
       ...(issue ? { issue } : {}),
-      // The page's path in that commit, where it has moved since (page-revision needs it).
-      ...(r.path && r.path !== source ? { path: r.path } : {}),
     }
   }
+  const byDate = (a, b) =>
+    String(info.get(a)?.date ?? "").localeCompare(String(info.get(b)?.date ?? "")) ||
+    a.localeCompare(b)
+
+  const claimed = new Set()
+  const versions = []
+  let prev = null
+  for (const { sha, path } of follow) {
+    const c = publishes.get(sha)
+    if (!c) continue
+    let inside
+    if (c.parents.length > 1)
+      inside = log(`${c.parents[0]}..${c.parents[1]}`).filter((s) => touched.has(s))
+    else {
+      const named = publishedCommits(c.body)
+      inside = named.length ? named.filter((s) => touched.has(s)) : [sha]
+    }
+    inside = inside.filter((s) => !claimed.has(s)).sort(byDate)
+    for (const s of inside) claimed.add(s)
+    const after = show(sha, path) ?? ""
+    const before = prev?.text ?? ""
+    if (prev && sameText(before, after)) continue
+    const { added, removed } = wordChange(words(before), words(after))
+    const minor = !added && !removed
+    const changes = inside
+      .filter((s) => minor || inside.length === 1 || changedWords(s))
+      .map(change)
+      .filter(Boolean)
+      // The same person saying the same thing twice is one change.
+      .filter(
+        (c, i, all) =>
+          all.findIndex(
+            (o) =>
+              o.who === c.who && o.summary === c.summary && o.pr === c.pr && o.issue === c.issue,
+          ) === i,
+      )
+    versions.push({
+      sha,
+      date: dateOnly(c.date),
+      ...(prev ? { base: prev.sha } : {}),
+      ...(path !== file ? { path } : {}),
+      ...(prev && prev.path !== path ? { basePath: prev.path } : {}),
+      added,
+      removed,
+      ...(minor ? { minor: true } : {}),
+      changes,
+    })
+    prev = { sha, path, text: after }
+  }
+
+  // Waiting: accepted on drafts, not yet on the live branch, and not already
+  // published through Publish chapter (those stay on drafts until Publish all).
+  let waiting = []
+  if (liveRef && draftsRef && !sameText(show(liveRef, file), show(draftsRef, file)))
+    waiting = log(`${liveRef}..${draftsRef}`)
+      .filter((s) => !claimed.has(s) && changedWords(s))
+      .sort(byDate)
+      .reverse()
+      .map(change)
+      .filter(Boolean)
+  return { versions, waiting }
+}
+
+/**
+ * /.well-known/history.json, version 2. `pages`: [{ url, source, title, versions
+ * (oldest first, from pageHistory), waiting }]. Each version gets its id, the day it
+ * was published ("2026-04-12"; a second one that day "2026-04-12-2"), the address
+ * of Read this version (?version=<id>). `releases`: [{ tag, date }]. `declined`: the
+ * function's declined items (public fields), kept as they are.
+ */
+export function historyData({ pages = [], releases = [], declined = [] }) {
   return {
     version: HISTORY_VERSION,
     declined: declined
@@ -2664,117 +2930,331 @@ export function historyData({ files, pages, releases, declined = [] }) {
     releases: [...releases]
       .sort((a, b) => a.date.localeCompare(b.date) || a.tag.localeCompare(b.tag))
       .map(({ tag, date }) => ({ tag, date: dateOnly(date) })),
-    pages: Object.keys(files)
-      .filter((path) => pages[path])
-      .sort()
-      .map((path) => {
-        const f = files[path]
-        const p = pages[path]
+    pages: [...pages]
+      .sort((a, b) => a.source.localeCompare(b.source))
+      .map((p) => {
+        const seen = new Map()
+        const versions = p.versions.map((v) => {
+          const n = (seen.get(v.date) ?? 0) + 1
+          seen.set(v.date, n)
+          return { id: n > 1 ? `${v.date}-${n}` : v.date, ...v }
+        })
         return {
           path: p.url,
-          source: path,
+          source: p.source,
           title: p.title,
-          published: f.published.map(entry(p.people, path)),
-          drafts: f.drafts.map(entry(p.people, path)),
-          releases: f.releases,
+          versions: versions.reverse(),
+          waiting: p.waiting,
         }
       }),
   }
 }
 
-const RELEASE_LABEL = (tag) => tag.replace(/^v/i, "")
+/** "2026 edition" for a year's tag (v2026), else "Release 0.1": as the reader's panel says it. */
+export const releaseLabel = (tag) => {
+  const t = String(tag).replace(/^v/i, "")
+  return /^\d{4}$/.test(t) ? `${t} edition` : `Release ${t}`
+}
+
+/** The people behind a version or waiting change, each once, in order: [{ who, role }]. */
+export const peopleOfChanges = (changes) => {
+  const seen = new Map()
+  for (const c of changes)
+    if (c.who && !seen.has(c.who.toLowerCase())) seen.set(c.who.toLowerCase(), c)
+  return [...seen.values()].map(({ who, role }) => ({ who, role }))
+}
+
+/** A filter key: letters, digits and hyphens, so it is an id, a query value and a CSS value. */
+export const filterKey = (s) =>
+  String(s ?? "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "x"
+
+/** A page's filter key: its source file without .md ("chapters/chapter-01.md" -> "chapters-chapter-01", "index.md" -> "index"). */
+export const pageKey = (source) => filterKey(String(source).replace(/\.md$/i, ""))
 
 /**
- * The book's history as a small SVG that works without scripts (the /history
- * page): four lanes, Proposed, Being edited, Published and Declined, a dot per
- * change along the time axis (its <title> the summary, which a browser shows on
- * hover), the releases as vertical rules. A declined change is a hollow ring with a
- * cross, so it reads as different without colour. Proposed is drawn empty here:
- * what is proposed changes between builds, and the page's script adds it.
+ * Links whose address has a query (/history's filters, a row's Changes): written as
+ * data-tb-href, because Quartz's link crawler turns "?" out of a relative link; made
+ * plain links again in the built page (finish.mjs).
  */
-export function swimlaneSvg(history, { width = 760 } = {}) {
-  const titleOf = new Map(history.pages.map((p) => [p.source, p.title]))
-  const changes = [
-    ...history.pages.flatMap((p) => [
-      ...p.drafts.map((e) => ({ ...e, lane: 1, title: p.title })),
-      ...p.published.map((e) => ({ ...e, lane: 2, title: p.title })),
-    ]),
-    ...(history.declined ?? []).map((d) => ({
-      sha: `#${d.number}`,
-      number: d.number,
-      date: d.date,
-      lane: 3,
-      title: d.files?.map((f) => titleOf.get(f)).find(Boolean) ?? "The book",
-      summary: `declined: ${d.summary}`,
-      who: d.who?.name ?? "a reader",
-    })),
-  ]
-  const dates = [...changes.map((c) => c.date), ...history.releases.map((r) => r.date)]
-    .filter(Boolean)
-    .sort()
-  const left = 118
-  const right = 16
-  const top = 22
-  const lane = 34
-  const height = top + lane * 4 + 26
-  const t0 = Date.parse(dates[0] ?? "2026-01-01")
-  const t1 = Math.max(Date.parse(dates.at(-1) ?? "2026-01-01"), t0 + 86400000)
-  const x = (d) => (left + ((Date.parse(d) - t0) / (t1 - t0)) * (width - left - right)).toFixed(1)
-  const y = (l) => top + lane * l + lane / 2
-  const names = ["Proposed", "Being edited", "Published", "Declined"]
+export const queryLinks = (html) => html.replace(/(<a\b[^>]*?) data-tb-href="/g, '$1 href="')
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+]
+/** "16 December 2026" (the builder's day headings: no time zone, no locale). */
+export const longDate = (day) => {
+  const [y, m, d] = String(day).split("-").map(Number)
+  return y && m && d ? `${d} ${MONTHS[m - 1]} ${y}` : String(day)
+}
+
+/**
+ * The /history activity bar: one bar per month with what was published across the
+ * book, the releases as labelled rules, the years labelled. Static SVG; each month
+ * with anything in it is a link that filters the list below to that month
+ * (?month=<yyyy-mm>, and #m-<yyyy-mm>, which the page's CSS filters on with no script).
+ */
+export function activitySvg(history) {
+  const counts = new Map()
+  for (const p of history.pages)
+    for (const v of p.versions) {
+      const m = v.date.slice(0, 7)
+      counts.set(m, (counts.get(m) ?? 0) + 1)
+    }
+  for (const r of history.releases)
+    if (!counts.has(r.date.slice(0, 7))) counts.set(r.date.slice(0, 7), 0)
+  const known = [...counts.keys()].sort()
+  if (!known.length) return ""
+  // Every month from the first to the last, empty ones too, so the time is to scale.
+  const months = []
+  for (let [y, m] = known[0].split("-").map(Number); ; m === 12 ? (y++, (m = 1)) : m++) {
+    const key = `${y}-${String(m).padStart(2, "0")}`
+    months.push(key)
+    if (key >= known.at(-1)) break
+  }
+  const W = 480
+  const left = 4
+  const top = 30
+  const barH = 70
+  const H = top + barH + 24
+  const slot = (W - left * 2) / months.length
+  const max = Math.max(1, ...counts.values())
+  const x = (i) => left + i * slot
+  const total = [...counts.values()].reduce((a, b) => a + b, 0)
   const out = [
-    `<svg class="tb-swimlane" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="tb-swim-t" xmlns="http://www.w3.org/2000/svg">`,
-    `<title id="tb-swim-t">The book's changes over time: ${changes.filter((c) => c.lane === 2).length} published, ${changes.filter((c) => c.lane === 1).length} being edited, ${changes.filter((c) => c.lane === 3).length} declined${history.releases.length ? `, and ${history.releases.length} release${history.releases.length === 1 ? "" : "s"}` : ""}.</title>`,
+    `<svg class="tb-activity" viewBox="0 0 ${W} ${H}" role="group" aria-labelledby="tb-activity-t" xmlns="http://www.w3.org/2000/svg">`,
+    `<title id="tb-activity-t">Published versions by month: ${total} in all${history.releases.length ? `, ${history.releases.length} release${history.releases.length === 1 ? "" : "s"}` : ""}.</title>`,
+    `<line class="tb-activity-base" x1="${left}" x2="${W - left}" y1="${top + barH}" y2="${top + barH}"/>`,
   ]
-  names.forEach((n, l) => {
+  months.forEach((m, i) => {
+    const n = counts.get(m) ?? 0
+    const [y, mo] = m.split("-").map(Number)
+    if (i === 0 || mo === 1)
+      out.push(
+        `<text class="tb-activity-year" x="${(x(i) + 1).toFixed(1)}" y="${H - 4}">${y}</text>`,
+        ...(i
+          ? [
+              `<line class="tb-activity-tick" x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${top + barH}" y2="${top + barH + 8}"/>`,
+            ]
+          : []),
+      )
+    if (!n) return
+    const h = Math.max(3, Math.round((n / max) * (barH - 4)))
+    const label = `${MONTHS[mo - 1]} ${y}: ${n} published version${n === 1 ? "" : "s"}`
     out.push(
-      `<rect class="tb-swim-lane" x="0" y="${top + lane * l}" width="${width}" height="${lane}" data-lane="${l}"/>`,
+      `<a class="tb-activity-month" data-tb-href="?month=${m}#m-${m}" aria-label="${label}"><title>${label}</title>`,
+      `<rect class="tb-activity-hit" x="${x(i).toFixed(1)}" y="${top}" width="${slot.toFixed(1)}" height="${barH}"/>`,
+      `<rect class="tb-activity-bar" x="${(x(i) + slot * 0.15).toFixed(1)}" y="${top + barH - h}" width="${Math.max(1, slot * 0.7).toFixed(1)}" height="${h}" rx="1.5"/></a>`,
     )
-    out.push(`<text class="tb-swim-name" x="8" y="${y(l) + 4}">${n}</text>`)
   })
   for (const r of history.releases) {
-    const rx = x(r.date)
+    const i = months.indexOf(r.date.slice(0, 7))
+    const d = Number(r.date.slice(8, 10)) || 1
+    const rx = (x(i) + (slot * (d - 0.5)) / 31).toFixed(1)
     out.push(
-      `<line class="tb-swim-release" x1="${rx}" x2="${rx}" y1="${top - 6}" y2="${top + lane * 4}"/>`,
-    )
-    out.push(
-      `<text class="tb-swim-release-label" x="${rx}" y="${top - 9}" text-anchor="middle">${escHtml(RELEASE_LABEL(r.tag))}</text>`,
-    )
-  }
-  for (const c of [...changes].sort(
-    (a, b) => a.date.localeCompare(b.date) || a.sha.localeCompare(b.sha),
-  )) {
-    const title = `<title>${escHtml(`${c.date} · ${c.title}: ${c.summary}${c.who ? ` (${c.who})` : ""}`)}</title>`
-    if (c.lane === 3) {
-      // Declined: a ring with a cross, drawn with strokes only (a group, focusable, one title).
-      const cx = Number(x(c.date))
-      const cy = y(c.lane)
-      out.push(
-        `<g class="tb-swim-dot tb-swim-declined" data-lane="3" data-number="${c.number}" tabindex="0" fill="none" stroke="currentColor" stroke-width="1.5">${title}<circle cx="${cx}" cy="${cy}" r="5"/><path d="M${(cx - 3).toFixed(1)} ${cy - 3}L${(cx + 3).toFixed(1)} ${cy + 3}M${(cx + 3).toFixed(1)} ${cy - 3}L${(cx - 3).toFixed(1)} ${cy + 3}"/></g>`,
-      )
-    } else
-      out.push(
-        `<circle class="tb-swim-dot" data-lane="${c.lane}" cx="${x(c.date)}" cy="${y(c.lane)}" r="5" tabindex="0">${title}</circle>`,
-      )
-  }
-  if (dates.length) {
-    out.push(`<text class="tb-swim-axis" x="${left}" y="${height - 8}">${dates[0]}</text>`)
-    out.push(
-      `<text class="tb-swim-axis" x="${width - right}" y="${height - 8}" text-anchor="end">${dates.at(-1)}</text>`,
+      `<line class="tb-activity-release" x1="${rx}" x2="${rx}" y1="${top - 8}" y2="${top + barH}"/>`,
+      `<text class="tb-activity-release-label" x="${rx}" y="${top - 12}" text-anchor="${Number(rx) > W - 60 ? "end" : Number(rx) < 60 ? "start" : "middle"}">${escHtml(releaseLabel(r.tag))}</text>`,
     )
   }
   out.push("</svg>")
   return out.join("")
 }
 
-/** The /history page's markdown: the swimlane, the place the script fills, and a plain list for no script. */
+const STATES = [
+  ["published", "Published"],
+  ["waiting", "Waiting to be published"],
+  ["suggestions", "Suggestions"],
+  ["declined", "Declined"],
+]
+
+/** "+12 / −3 words": the version's size. */
+const wordsHtml = (v) =>
+  `<span class="tb-words"><span class="tb-words-add">+${v.added}</span> / <span class="tb-words-del">−${v.removed}</span> words</span>`
+
+/** Name and role badge, as the page's byline draws them. */
+const personHtml = ({ who, role }) =>
+  `<span class="tb-person">${escHtml(who)}${role ? ` <span class="tb-role" data-role="${role}">${{ author: "Author", editor: "Editor", contributor: "Contributor" }[role] ?? ""}</span>` : ""}</span>`
+
+const anchorOfChange = (c) => (c.pr ? `pr-${c.pr}` : c.issue ? `issue-${c.issue}` : "")
+
+/** One change folded into a version: summary, who, role, day, discussion link. */
+const changeHtml = (c, repo, ids) => {
+  const id = anchorOfChange(c)
+  const own = id && !ids.has(id) ? (ids.add(id), ` id="${id}"`) : ""
+  const link = c.pr
+    ? `https://github.com/${repo}/pull/${c.pr}`
+    : c.issue
+      ? `https://github.com/${repo}/issues/${c.issue}`
+      : ""
+  return `<li class="tb-vchange"${own}><span class="tb-vchange-sum">${escHtml(c.summary)}</span>${c.who ? ` ${personHtml(c)}` : ""} <span class="tb-vchange-date">${escHtml(longDate(c.date))}</span>${link ? ` <a class="tb-discussion" href="${link}">discussion</a>` : ""}</li>`
+}
+
+/** The changes behind a row: the first summary, "+n more" opening each. */
+const changesHtml = (changes, fallback, repo, ids) => {
+  const first = escHtml(changes[0]?.summary ?? fallback)
+  if (changes.length <= 1 && !anchorOfChange(changes[0] ?? {}))
+    return `<span class="tb-vrow-sum">${first}</span>`
+  return `<span class="tb-vrow-sum">${first}</span><details class="tb-vrow-more"><summary>${changes.length > 1 ? `+${changes.length - 1} more` : "details"}</summary><ol>${changes.map((c) => changeHtml(c, repo, ids)).join("")}</ol></details>`
+}
+
+/** Per-filter CSS, so the filter links work with no script (:target on the filter's own note). */
+const filterCss = (kind, attr, keys) =>
+  keys
+    .map(
+      (k) =>
+        `.tb-rc:not(.tb-rc-js):has(#f-${kind}-${k}:target) .tb-vrow:not([${attr}~="${k}"]),.tb-rc:not(.tb-rc-js):has(#f-${kind}-${k}:target) :is(.tb-rc-day,.tb-rc-month):not(:has([${attr}~="${k}"])){display:none}`,
+    )
+    .join("")
+
+/**
+ * The /history page's markdown: the activity bar, then every change in the book
+ * grouped by day, newest first: published versions, what waits to be published and
+ * what was declined (open suggestions are added by the page's script). Filters by
+ * page, person, state and month are links with query parameters; with no script, the
+ * fragment each carries filters through CSS, one filter at a time.
+ */
 export function historyPageMarkdown(history, { repo }) {
-  const recent = history.pages
-    .flatMap((p) => p.published.map((e) => ({ ...e, title: p.title, url: p.path })))
-    .sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title))
-    .slice(0, 30)
-  const releases = [...history.releases].reverse()
-  const declined = (history.declined ?? []).slice(0, 30)
+  const ids = new Set()
+  const rows = []
+  for (const p of history.pages) {
+    const page = pageKey(p.source)
+    for (const v of p.versions)
+      rows.push({
+        day: v.date,
+        state: "published",
+        page,
+        minor: !!v.minor,
+        people: peopleOfChanges(v.changes),
+        html: (ppl) =>
+          `<a class="tb-vrow-page" href="${escHtml(p.path)}">${escHtml(p.title)}</a>${ppl}${changesHtml(v.changes, v.base ? "Text changed" : "First published", repo, ids)}${wordsHtml(v)}${v.minor ? '<span class="tb-vrow-minor">minor</span>' : ""}<span class="tb-vrow-act"><a data-tb-href="${escHtml(p.path)}?changes=${v.id}">Changes</a></span>`,
+      })
+    for (const c of p.waiting)
+      rows.push({
+        day: c.date,
+        state: "waiting",
+        page,
+        people: peopleOfChanges([c]),
+        id: anchorOfChange(c),
+        html: (ppl) =>
+          `<a class="tb-vrow-page" href="${escHtml(p.path)}">${escHtml(p.title)}</a>${ppl}<span class="tb-vrow-sum">${escHtml(c.summary)}</span><span class="tb-vrow-state">Waiting to be published</span>`,
+      })
+  }
+  const titleOf = new Map(history.pages.map((p) => [p.source, p]))
+  for (const d of history.declined ?? []) {
+    const p = d.files?.map((f) => titleOf.get(f)).find(Boolean)
+    const comments = d.comments ?? []
+    rows.push({
+      day: dateOnly(d.date),
+      state: "declined",
+      page: p ? pageKey(p.source) : "",
+      people: [{ who: d.who?.name ?? "a reader", role: "contributor" }],
+      id: `${d.kind === "edit" ? "pr" : "issue"}-${d.number}`,
+      number: d.number,
+      kind: d.kind,
+      html: (ppl) =>
+        `${p ? `<a class="tb-vrow-page" href="${escHtml(p.path)}">${escHtml(p.title)}</a>` : ""}${ppl}<span class="tb-vrow-sum">${escHtml(d.summary || "A suggestion")}</span><span class="tb-vrow-state">Declined</span><div class="tb-dc"><div class="tb-dc-who">Declined${d.decliner ? ` by ${escHtml(d.decliner)}` : ""} on ${escHtml(longDate(dateOnly(d.date)))}.</div><blockquote class="tb-dc-reason${d.reason ? "" : " tb-dc-none"}"><span class="tb-dc-label">Why it was declined: </span>${escHtml(d.reason ?? "No reason was recorded.")}</blockquote>${comments.length ? `<div class="tb-dc-chead">Comments from the book’s people</div><ol class="tb-dc-comments">${comments.map((c) => `<li class="tb-dc-comment"><div class="tb-dc-cmeta">${escHtml(c.name)} · ${escHtml(longDate(dateOnly(c.date)))}</div><p class="tb-dc-ctext">${escHtml(c.text)}</p></li>`).join("")}</ol>` : ""}${/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+$/.test(d.url ?? "") ? `<a class="tb-discussion" href="${d.url}">discussion</a>` : ""}</div>`,
+    })
+  }
+  for (const r of history.releases)
+    rows.push({
+      day: r.date,
+      release: true,
+      html: () =>
+        `${escHtml(releaseLabel(r.tag))} · ${escHtml(longDate(r.date))} · <a href="https://github.com/${repo}/tree/${encodeURIComponent(r.tag)}">the book as it was</a>`,
+    })
+  rows.sort((a, b) => b.day.localeCompare(a.day) || (a.release ? -1 : b.release ? 1 : 0))
+
+  const pages = history.pages
+    .filter((p) => p.versions.length || p.waiting.length)
+    .map((p) => [pageKey(p.source), p.title])
+  const people = new Map()
+  for (const r of rows) for (const p of r.people ?? []) people.set(filterKey(p.who), p.who)
+  const personList = [...people].sort((a, b) => a[1].localeCompare(b[1]))
+  const filterLinks = (kind, label, list) =>
+    `<details class="tb-rc-f"><summary>${label}</summary><ul>${list.map(([k, t]) => `<li><a data-tb-href="?${kind}=${k}#f-${kind}-${k}">${escHtml(t)}</a></li>`).join("")}</ul></details>`
+  const notes = (kind, list, say) =>
+    list
+      .map(
+        ([k, t]) =>
+          `<p class="tb-rc-on" id="f-${kind}-${k}">${say} <strong>${escHtml(t)}</strong> · <a data-tb-href="?#tb-rc">Show everything</a></p>`,
+      )
+      .join("")
+
+  const body = []
+  let month = ""
+  let day = ""
+  for (const r of rows) {
+    const m = r.day.slice(0, 7)
+    if (m !== month) {
+      if (day) body.push("</ol></div>")
+      if (month) body.push("</section>")
+      const [y, mo] = m.split("-").map(Number)
+      body.push(
+        `<section class="tb-rc-month" id="m-${m}"><h2 class="tb-rc-mhead">${MONTHS[mo - 1]} ${y}</h2>`,
+      )
+      month = m
+      day = ""
+    }
+    if (r.day !== day) {
+      if (day) body.push("</ol></div>")
+      body.push(
+        `<div class="tb-rc-day" data-day="${r.day}"><h3>${escHtml(longDate(r.day))}</h3><ol>`,
+      )
+      day = r.day
+    }
+    if (r.release) {
+      body.push(`<li class="tb-rc-release" role="separator">${r.html()}</li>`)
+      continue
+    }
+    const ppl = r.people.length
+      ? `<span class="tb-vrow-people">${r.people.map(personHtml).join(", ")}</span>`
+      : ""
+    const own = r.id && !ids.has(r.id) ? (ids.add(r.id), ` id="${r.id}"`) : ""
+    body.push(
+      `<li class="tb-vrow"${own} data-state="${r.state}" data-page="${r.page}" data-person="${r.people.map((p) => filterKey(p.who)).join(" ")}"${r.minor ? " data-minor" : ""}${r.number ? ` data-number="${r.number}" data-kind="${r.kind}"` : ""}>${r.html(ppl)}</li>`,
+    )
+  }
+  if (day) body.push("</ol></div>")
+  if (month) body.push("</section>")
+
+  const months = [...new Set(rows.map((r) => r.day.slice(0, 7)))]
+  const css =
+    filterCss(
+      "page",
+      "data-page",
+      pages.map(([k]) => k),
+    ) +
+    filterCss(
+      "person",
+      "data-person",
+      personList.map(([k]) => k),
+    ) +
+    filterCss(
+      "state",
+      "data-state",
+      STATES.map(([k]) => k),
+    ) +
+    months
+      .map(
+        (m) =>
+          `.tb-rc:not(.tb-rc-js):has(#m-${m}:target) .tb-rc-on-month[data-month="${m}"]{display:block}`,
+      )
+      .join("")
   return [
     "---",
     "title: Book history",
@@ -2782,45 +3262,22 @@ export function historyPageMarkdown(history, { repo }) {
     "paragraphNumbers: false",
     "---",
     "",
-    "Every change to this book, in four states: **Proposed** (sent by a reader, waiting for the authors), **Being edited** (accepted, not yet published), **Published** (what you read) and **Declined** (the authors decided against it, and said why). Releases are marked as milestones.",
+    "Every published version of every page, newest first, with what is waiting to be published and what the authors declined. Pick a month, a page, a person or a state to see only those.",
     "",
-    `<figure class="tb-swim">${swimlaneSvg(history)}</figure>`,
+    activitySvg(history) ? `<figure class="tb-activity-fig">${activitySvg(history)}</figure>` : "",
     "",
-    "<div data-tb-book-history></div>",
-    "",
-    ...(releases.length
-      ? [
-          "## Releases",
-          "",
-          ...releases.map(
-            (r) =>
-              `- **${escHtml(RELEASE_LABEL(r.tag))}**, ${r.date}: [the book as it was](https://github.com/${repo}/tree/${encodeURIComponent(r.tag)})`,
-          ),
-          "",
-        ]
-      : []),
-    '<div class="tb-history-static">',
-    "",
-    "## Recently published",
-    "",
-    ...(recent.length
-      ? recent.map(
-          (e) =>
-            `- ${e.date}, [${escHtml(e.title)}](${e.url}): ${escHtml(e.summary)}${e.who ? ` (${escHtml(e.who)})` : ""}`,
+    `<div class="tb-rc" id="tb-rc" data-tb-book-history><style>${css}</style>`,
+    `<div class="tb-rc-filters">${filterLinks("page", "Page", pages)}${filterLinks("person", "Person", personList)}${filterLinks("state", "State", STATES)}<label class="tb-rc-minor"><input type="checkbox" id="tb-rc-minor"> Show minor changes</label></div>`,
+    notes("page", pages, "Showing changes to") +
+      notes("person", personList, "Showing changes by") +
+      notes("state", STATES, "Showing") +
+      months
+        .map(
+          (m) =>
+            `<p class="tb-rc-on tb-rc-on-month" data-month="${m}">Showing <strong>${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</strong> · <a data-tb-href="?#tb-rc">Show everything</a></p>`,
         )
-      : ["Nothing published yet."]),
-    "",
-    ...(declined.length
-      ? [
-          "## Recently declined",
-          "",
-          ...declined.map(
-            (d) =>
-              `- ${d.date}, ${/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+$/.test(d.url ?? "") ? `[#${d.number}](${d.url})` : `#${d.number}`}: ${mdText(d.summary)} (${mdText(d.who?.name ?? "a reader")}). Declined${d.decliner ? ` by ${mdText(d.decliner)}` : ""}: ${d.reason ? mdText(d.reason.replace(/\s+/g, " ")) : "No reason was recorded."}`,
-          ),
-          "",
-        ]
-      : []),
+        .join(""),
+    rows.length ? body.join("") : "<p>Nothing published yet.</p>",
     "</div>",
     "",
   ].join("\n")
