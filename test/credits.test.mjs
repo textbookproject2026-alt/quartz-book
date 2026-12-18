@@ -438,3 +438,18 @@ test("Review all in chapter: a proposal accepted whole (merged) and one accepted
     ],
   )
 })
+
+test("contributors page: a GitHub login several listed people share is nobody's own profile link", async () => {
+  const { sharedLogins } = await import("../automation/scripts/gen-contributors.mjs")
+  const shared = sharedLogins([
+    {
+      name: "Brandon Sommer",
+      github: "confused4now",
+      logins: ["confused4now", "BrandonAndCaroline"],
+    },
+    { name: "Caroline Laschkolnig", github: "BrandonAndCaroline" },
+    { name: "Caroline Laschkolnig", github: "BrandonAndCaroline" },
+    { name: "Ed", github: "ed" },
+  ])
+  assert.deepEqual([...shared], ["brandonandcaroline"])
+})
