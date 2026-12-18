@@ -48,7 +48,7 @@ import {
   aliasesOf,
   parsePublishes,
   PUBLISH_FORMAT,
-  historyPageMarkdown,
+  isConceptPage,
   pageTitle,
   platformPeopleOf,
   setPlatform,
@@ -56,6 +56,7 @@ import {
 import { isAutomation, normaliseOverrides } from "../automation/scripts/lib/credits.mjs"
 import { quartzUrl } from "../automation/scripts/backup-annotations.mjs"
 import { noteProblem } from "./problems.mjs"
+import { historyGridMarkdown, historyViews } from "./history-pages.mjs"
 
 /** The book's declined items from the function (batch 2c); [] when it can't be asked. */
 async function fetchDeclined(revisionEndpoint) {
@@ -299,6 +300,9 @@ try {
   // The book's version history isn't needed to serve the text either: if it
   // fails, the /history page says there is none yet, and the build says so.
   let history = historyData({})
+  // History v3: each version's page (drawn here, written by finish.mjs) and the grid's order.
+  let views = []
+  let grid = {}
   try {
     const historyFiles = [...new Set([...lsMd(liveRef), ...lsMd(draftsRef)])].sort()
     const refs = [liveRef, draftsRef].filter(Boolean)
@@ -404,6 +408,28 @@ try {
       people: listedPeople,
       merge,
     })
+    const textsOf = new Map(pages.map((p) => [p.source, p.texts]))
+    views = historyViews(history, (source, sha) => textsOf.get(source)?.get(sha))
+    // The grid: the Contents' order (chapters first), concept pages in one row, up to now.
+    const contents = contentsOrder(readAt(liveRef ?? draftsRef ?? "HEAD", "index.md") ?? "")
+    const slugOf = (file) => file.replace(/\.md$/i, "").replace(/\s+/g, "-").toLowerCase()
+    const rank = (file) => {
+      const i = contents.indexOf(slugOf(file))
+      return i < 0 ? Infinity : i
+    }
+    grid = {
+      repo: entry.content.repo,
+      order: [...historyFiles].sort((a, b) => rank(a) - rank(b)),
+      concepts: new Set(
+        info
+          .filter(({ file, text }) => {
+            const fm = frontOf(text)
+            return isConceptPage(file, fm, [].concat(fm.tags ?? []).map(String))
+          })
+          .map(({ file }) => file),
+      ),
+      now: (liveRef ? git(book, "log", "-1", "--format=%cI", liveRef) : "").slice(0, 7),
+    }
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }
@@ -416,9 +442,10 @@ try {
   const otherRef = branch === live ? draftsRef : branch === draftsBranch ? liveRef : null
   facts.otherCommit = otherRef ? (refOk(otherRef) ?? "") : ""
   writeFileSync(join(workDir, "facts.json"), JSON.stringify(facts, null, 2) + "\n")
+  writeFileSync(join(workDir, "history-views.json"), JSON.stringify(views) + "\n")
   writeFileSync(
     join(content, `${HISTORY_PAGE}.md`),
-    historyPageMarkdown(history, { repo: entry.content.repo }),
+    historyGridMarkdown(history, { repo: entry.content.repo, ...grid }),
   )
   console.log(
     `prepare: ${facts.slug} @ ${facts.branch} (${facts.bookCommit.slice(0, 7)}), ${facts.noindex ? "preview, noindex" : "live branch"}, suggest ${facts.suggestEndpoint ? "on" : "off"}`,
