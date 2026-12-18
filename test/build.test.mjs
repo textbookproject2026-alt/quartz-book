@@ -189,7 +189,9 @@ test("the fixture on its live branch", async (t) => {
       const html = b.read("how-to-comment.html")
       assert.match(html, /<title>How to Contribute and Comment<\/title>/)
       assert.match(html, /<div class="tb-header tb-page-controls"/)
-      assert.doesNotMatch(html, /class="[^"]*\b(edit-on-github|tb-history-link)\b/)
+      assert.doesNotMatch(html, /class="[^"]*\bedit-on-github\b/)
+      // History (v2) is on every page: here the whole book's, with nothing page-specific.
+      assert.match(html, /class="tb-mi tb-history-link" href="\.\/history" data-router-ignore>/)
       assert.doesNotMatch(html, /data-source-path=|data-tb-download=/)
     },
   )

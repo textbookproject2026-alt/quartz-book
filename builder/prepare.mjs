@@ -43,6 +43,8 @@ import {
   historyData,
   pageHistory,
   catFileTexts,
+  CREDIT_OVERRIDES,
+  hiddenNames,
   parsePublishes,
   PUBLISH_FORMAT,
   historyPageMarkdown,
@@ -50,7 +52,7 @@ import {
   platformPeopleOf,
   setPlatform,
 } from "./lib.mjs"
-import { isAutomation } from "../automation/scripts/lib/credits.mjs"
+import { isAutomation, normaliseOverrides } from "../automation/scripts/lib/credits.mjs"
 import { quartzUrl } from "../automation/scripts/backup-annotations.mjs"
 import { noteProblem } from "./problems.mjs"
 
@@ -328,6 +330,16 @@ try {
         return null
       }
     }
+    // Who is never named in the history: the book's hidden people (credit-overrides.yml
+    // `hide`, as on the contributors page), and anything like "Claude" or a bot (lib.mjs).
+    let hide = []
+    try {
+      hide = normaliseOverrides(
+        YAML.parse(readAt(liveRef ?? draftsRef ?? "HEAD", CREDIT_OVERRIDES) ?? "") ?? {},
+      ).hide
+    } catch (err) {
+      noteProblem(workDir, "history", `${CREDIT_OVERRIDES} can't be read (${err.message}).`)
+    }
     const indexFm = frontOf(readAt(liveRef ?? draftsRef ?? "HEAD", "index.md"))
     const bookPeople = { creators: creatorsOf(indexFm), editors: editorsOf(indexFm) }
     const info = historyFiles.map((file) => {
@@ -364,6 +376,7 @@ try {
           },
           named,
           readTexts: catFileTexts(book),
+          hidden: hiddenNames(hide),
         }),
       }
     })
@@ -371,11 +384,15 @@ try {
     // App; the build has no GitHub access of its own. Without an answer the history
     // still builds, and the page's script asks again when it is opened.
     const declined = facts.revisionEndpoint ? await fetchDeclined(facts.revisionEndpoint) : []
-    history = historyData({ pages, releases, declined })
+    history = historyData({ pages, releases, declined, hidden: hide })
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }
-  writeFileSync(join(workDir, "history-data.json"), JSON.stringify(history) + "\n")
+  // history.json without the rows' diffs (only /history draws them).
+  writeFileSync(
+    join(workDir, "history-data.json"),
+    JSON.stringify(history, (k, v) => (k === "diff" ? undefined : v)) + "\n",
+  )
   // The marker's other_commit: the other branch's head, as fetched beside the build.
   const otherRef = branch === live ? draftsRef : branch === draftsBranch ? liveRef : null
   facts.otherCommit = otherRef ? (refOk(otherRef) ?? "") : ""

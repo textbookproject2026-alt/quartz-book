@@ -66,7 +66,8 @@ export function isAutomation({ logins = [], identities = [], botLogins = [] } = 
   const domains = identities.filter((i) => i.startsWith('@')).map((d) => d.toLowerCase());
   return (who) => {
     const keys = [who?.name, who?.github, who?.email].filter(Boolean).map((x) => String(x).trim().toLowerCase());
-    if (keys.some((k) => k.includes('[bot]') || whole.has(k))) return true;
+    // Never a person, on any book: a bot, a listed account, anything named like Claude.
+    if (keys.some((k) => k.includes('[bot]') || whole.has(k) || k.includes('claude'))) return true;
     const githubFromEmail = NOREPLY.exec(who?.email ?? '')?.[1]?.toLowerCase();
     if (githubFromEmail && (githubFromEmail.endsWith('[bot]') || whole.has(githubFromEmail))) return true;
     return keys.some((k) => k.includes('@') && domains.some((d) => k.endsWith(d)));
