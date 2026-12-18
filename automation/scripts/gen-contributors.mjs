@@ -304,17 +304,32 @@ const escapeCell = (s) => s.replaceAll('|', '\\|');
 // (the ledger keeps them apart as edit and commit).
 const COUNT_WORDS = [[['edit', 'commit'], 'edit', 'edits'], [['note'], 'note', 'notes'], [['suggestion'], 'suggestion', 'suggestions']];
 
-/** A person's name, linked to their GitHub profile and ORCID record where known. */
-function personLine(p) {
+/**
+ * GitHub logins on more than one listed person (an account people share), lower-cased:
+ * never linked as one person's profile.
+ */
+export function sharedLogins(people) {
+  const names = new Map();
+  for (const p of people)
+    for (const l of p.logins ?? (p.github ? [p.github] : [])) {
+      const k = l.toLowerCase();
+      names.set(k, (names.get(k) ?? new Set()).add(p.name.toLowerCase()));
+    }
+  return new Set([...names].filter(([, n]) => n.size > 1).map(([k]) => k));
+}
+
+/** A person's name, linked to their own GitHub profile and ORCID record where known. */
+function personLine(p, shared = new Set()) {
   const name = plainName(p.name);
   const links = [];
-  if (p.github) links.push(`[GitHub](https://github.com/${p.github})`);
+  const own = (p.logins ?? (p.github ? [p.github] : [])).find((l) => !shared.has(l.toLowerCase()));
+  if (own) links.push(`[GitHub](https://github.com/${own})`);
   if (p.orcid) links.push(`[ORCID](https://orcid.org/${p.orcid})`);
   return links.length ? `${name} (${links.join(', ')})` : name;
 }
 
 /** The book's people in one role: book-level first, then chapter-level, each once, with the chapters they're on. */
-function roleList(role, book, pages) {
+function roleList(role, book, pages, shared) {
   const seen = new Map();
   for (const p of book) seen.set(p.name.toLowerCase(), { person: p, pages: [] });
   for (const [file, page] of pages) {
@@ -325,13 +340,14 @@ function roleList(role, book, pages) {
       if (!book.some((b) => b.name.toLowerCase() === key)) seen.get(key).pages.push(wikilink(file, page.title));
     }
   }
-  return [...seen.values()].map(({ person, pages: on }) => `- ${personLine(person)}${on.length ? ` — ${joinList(on)}` : ''}`);
+  return [...seen.values()].map(({ person, pages: on }) => `- ${personLine(person, shared)}${on.length ? ` — ${joinList(on)}` : ''}`);
 }
 
 function renderPage({ ledger, pages, config }) {
   const index = pages.get('index.md') ?? { authors: [], editors: [] };
-  const authors = roleList('authors', index.authors, pages);
-  const editors = roleList('editors', index.editors, pages);
+  const shared = sharedLogins([...pages.values()].flatMap((p) => [...p.authors, ...p.editors]));
+  const authors = roleList('authors', index.authors, pages, shared);
+  const editors = roleList('editors', index.editors, pages, shared);
   const out = ['# Contributors', ''];
   out.push(`*${config.title}* is written in the open. This page credits everyone whose work is in it: the authors and editors named on its pages, and every reader whose accepted edit, note or suggestion changed it. It is rebuilt from the book's history.`, '');
 
