@@ -979,8 +979,22 @@ const rawPeopleOf = (raw) =>
       const name = String(item.name ?? "").trim()
       if (!name) return []
       const orcid = ORCID.exec(String(item.orcid ?? "").trim())?.[1]?.toUpperCase()
-      const github = GITHUB_LOGIN.exec(String(item.github ?? "").trim())?.[1]
-      return [{ name, ...(orcid ? { orcid } : {}), ...(github ? { github } : {}) }]
+      // github: one login, or a list (a person's own account and one they share).
+      const logins = [
+        ...new Set(
+          (Array.isArray(item.github) ? item.github : [item.github])
+            .map((g) => GITHUB_LOGIN.exec(String(g ?? "").trim())?.[1])
+            .filter(Boolean),
+        ),
+      ]
+      return [
+        {
+          name,
+          ...(orcid ? { orcid } : {}),
+          ...(logins.length ? { github: logins[0] } : {}),
+          ...(logins.length > 1 ? { logins } : {}),
+        },
+      ]
     }
     return asList(item).map((name) => ({ name }))
   })
@@ -1347,9 +1361,13 @@ const BOOKISH = {
 /** schema.org Persons: ORCID (and GitHub, when given) as sameAs. */
 export const ldPeople = (people = []) =>
   people.map((c) => {
+    // A person's own GitHub account only: never one several people share.
+    const own = (c.logins ?? (c.github ? [c.github] : [])).find(
+      (l) => !people.some((o) => o !== c && (o.logins ?? [o.github]).includes(l)),
+    )
     const same = [
       ...(c.orcid ? [`https://orcid.org/${c.orcid}`] : []),
-      ...(c.github ? [`https://github.com/${c.github}`] : []),
+      ...(own ? [`https://github.com/${own}`] : []),
     ]
     return {
       "@type": "Person",
@@ -2645,14 +2663,46 @@ export function historySummary(subject = "", body = "") {
  */
 export const listedLogin = (who, { creators = [], editors = [] } = {}) => {
   const w = String(who ?? "").toLowerCase()
-  return w ? [...creators, ...editors].find((p) => p.github?.toLowerCase() === w) : undefined
+  if (!w) return undefined
+  const has = (p) => loginsOf(p).some((l) => l.toLowerCase() === w)
+  // One login on several entries (an account the people share): all of them, joined
+  // with "and"; Author if any of them is an author.
+  const found = [...creators.filter(has), ...editors.filter(has)].filter(
+    (p, i, all) => all.findIndex((o) => o.name === p.name) === i,
+  )
+  if (!found.length) return undefined
+  return {
+    name: andJoin(found.map((p) => p.name)),
+    role: creators.some(has) ? "author" : "editor",
+  }
 }
+/**
+ * credit-overrides.yml's `merge:` groups as the history uses them: every other name
+ * (or @login) in a group -> the group's lead (its first plain name), by nameKey.
+ */
+export const aliasesOf = (merge = []) =>
+  Object.fromEntries(
+    merge.flatMap((group) => {
+      const lead = (group.find((x) => !String(x).startsWith("@")) ?? group[0] ?? "").replace(
+        /^@/,
+        "",
+      )
+      return group
+        .map((x) => String(x).replace(/^@/, ""))
+        .filter((x) => x && nameKey(x) !== nameKey(lead))
+        .map((x) => [nameKey(x), lead])
+    }),
+  )
+
+/** A listed person's GitHub logins: `logins` when they have several, else `github`. */
+export const loginsOf = (p) => p.logins ?? (p.github ? [p.github] : [])
+const andJoin = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0])
 
 /** A history entry's person in their role on the page: author, editor, contributor, or null (automation). */
 export function roleOf(rev, { creators = [], editors = [] } = {}) {
   if (rev.automation) return null
   const who = String(rev.who ?? "").toLowerCase()
-  const is = (p) => p.name.toLowerCase() === who || p.github?.toLowerCase() === who
+  const is = (p) => p.name.toLowerCase() === who || loginsOf(p).some((l) => l.toLowerCase() === who)
   if (creators.some(is)) return "author"
   if (editors.some(is)) return "editor"
   // A shared account named for listed people only ("Ann Author and Bo Writer"): theirs.
@@ -3144,6 +3194,7 @@ export function pageHistory({
   named = (s) => s,
   readTexts = null,
   hidden = () => false,
+  aliases = {},
 }) {
   const follow = liveRef
     ? parseFollowLog(
@@ -3224,11 +3275,13 @@ export function pageHistory({
     const { summary, pr, issue } = historySummary(c.subject, c.body)
     // A hidden identity's change still counts; it is only never named.
     const hide = hidden(rev.who)
+    // A listed person's login is their name; a merged name (credit-overrides) its lead.
+    const who = listedLogin(rev.who, people)?.name ?? aliases[nameKey(rev.who ?? "")] ?? rev.who
     return {
       ...(rev.reader && !hide ? { sha } : {}),
       date: dateOnly(c.date),
-      who: hide ? "" : (listedLogin(rev.who, people)?.name ?? rev.who),
-      role: hide ? null : roleOf(rev, people),
+      who: hide ? "" : who,
+      role: hide ? null : roleOf({ ...rev, who }, people),
       summary: said(sha, summary),
       ...(pr ? { pr } : {}),
       ...(issue ? { issue } : {}),
@@ -3369,26 +3422,32 @@ export function historyData({
   declined = [],
   hidden = [],
   people = { creators: [], editors: [] },
+  merge = [],
 }) {
   const hide = hiddenNames(hidden)
+  const aliases = aliasesOf(merge)
   // Listed authors' and editors' GitHub logins, with their names: what readers' items
   // signed in with that login are shown as (the page's script, and declined ones here).
   const logins = Object.fromEntries(
-    [...people.creators, ...people.editors]
-      .filter((p) => p.github)
-      .map((p) => [p.github.toLowerCase(), p.name]),
+    [...new Set([...people.creators, ...people.editors].flatMap(loginsOf))].map((l) => [
+      l.toLowerCase(),
+      listedLogin(l, people).name,
+    ]),
   )
   const named = (who) => {
     const name =
       who &&
       (logins[String(who.github ?? "").toLowerCase()] ??
-        logins[String(who.name ?? "").toLowerCase()])
+        logins[String(who.name ?? "").toLowerCase()] ??
+        aliases[nameKey(who.name ?? "")])
     return name ? { ...who, name } : who
   }
   return {
     version: HISTORY_VERSION,
     hidden: [...new Set(hidden.map(nameHash))].sort(),
     ...(Object.keys(logins).length ? { logins } : {}),
+    // Merged names (credit-overrides.yml), for the names the page adds (readers').
+    ...(Object.keys(aliases).length ? { aliases } : {}),
     declined: declined
       .filter((d) => d && Number.isInteger(d.number) && typeof d.date === "string")
       .map((d) =>

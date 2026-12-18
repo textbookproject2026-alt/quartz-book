@@ -7,10 +7,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import {
+  creatorsOf,
+  editorsOf,
+  ldPeople,
   catFileTexts,
   diffHtml,
   diffSummary,
   hiddenNames,
+  aliasesOf,
   listedLogin,
   nameHash,
   paraDiff,
@@ -932,4 +936,107 @@ test("roles: a shared account named for listed people only is theirs", () => {
   assert.equal(roleOf({ who: "Ann Author and Bo Writer" }, people), "author")
   assert.equal(roleOf({ who: "Ann Author & Ed Itor" }, people), "editor")
   assert.equal(roleOf({ who: "Ann Author and Someone" }, people), "contributor")
+})
+
+test("a login on several listed entries: all of them, joined with “and”, Author if any is an author", () => {
+  const fm = {
+    authors: [
+      { name: "Brandon Sommer", github: ["confused4now", "BrandonAndCaroline"] },
+      { name: "Caroline Laschkolnig", github: "BrandonAndCaroline" },
+    ],
+    editors: [{ name: "Ed Itor", github: "shared-desk" }],
+  }
+  const people = { creators: creatorsOf(fm), editors: editorsOf(fm) }
+  assert.deepEqual(people.creators[0], {
+    name: "Brandon Sommer",
+    github: "confused4now",
+    logins: ["confused4now", "BrandonAndCaroline"],
+  })
+  assert.deepEqual(listedLogin("brandonandcaroline", people), {
+    name: "Brandon Sommer and Caroline Laschkolnig",
+    role: "author",
+  })
+  assert.deepEqual(listedLogin("confused4now", people), { name: "Brandon Sommer", role: "author" })
+  assert.equal(roleOf({ who: "BrandonAndCaroline" }, people), "author")
+  // An author and an editor sharing a login: both named, Author.
+  const mixed = {
+    creators: [{ name: "Ann", github: "desk" }],
+    editors: [{ name: "Ed", github: "desk" }],
+  }
+  assert.deepEqual(listedLogin("desk", mixed), { name: "Ann and Ed", role: "author" })
+  // In the history: a change by the shared login, and history.json's logins.
+  const { versions } = pageOf(null, {
+    people: {
+      creators: [
+        { name: "Jo", github: "jo-reads" },
+        { name: "Ann Author", github: "jo-reads" },
+      ],
+      editors: [],
+    },
+  })
+  const jo = versions.flatMap((v) => v.changes).find((c) => c.summary === "A clearer start")
+  assert.deepEqual([jo.who, jo.role], ["Jo and Ann Author", "author"])
+  assert.deepEqual(historyData({ people }).logins, {
+    confused4now: "Brandon Sommer",
+    brandonandcaroline: "Brandon Sommer and Caroline Laschkolnig",
+    "shared-desk": "Ed Itor",
+  })
+  // JSON-LD names each person's own account, never the shared one.
+  const ld = ldPeople(people.creators)
+  assert.equal(ld[0].sameAs, "https://github.com/confused4now")
+  assert.equal(ld[1].sameAs, undefined)
+})
+
+test("credits: a shared login on listed authors is theirs, never a contributor", async () => {
+  const { buildLedger, peopleOf: credPeople } =
+    await import("../automation/scripts/lib/credits.mjs")
+  const listed = credPeople([
+    { name: "Brandon Sommer", github: ["confused4now", "BrandonAndCaroline"] },
+    { name: "Caroline Laschkolnig", github: "BrandonAndCaroline" },
+  ])
+  const item = (who, ref) => ({
+    who,
+    kind: "edit",
+    ref,
+    url: "u",
+    date: "2026-10-01",
+    pages: ["c.md"],
+  })
+  const ledger = buildLedger({
+    contributions: [
+      item({ name: "BrandonAndCaroline", github: "BrandonAndCaroline" }, "#1"),
+      item({ name: "confused4now", github: "confused4now" }, "#2"),
+      item({ name: "Jo", github: "jo" }, "#3"),
+    ],
+    listed,
+  })
+  assert.deepEqual(
+    ledger.contributors.map((p) => p.name),
+    ["Jo"],
+  )
+})
+
+test("credit-overrides merge: a merged name shows as its lead in the history, with the lead's role", () => {
+  assert.deepEqual(
+    aliasesOf([
+      ["Caroline Laschkolnig", "Caroline"],
+      ["@jo-reads", "Jo R"],
+    ]),
+    {
+      caroline: "Caroline Laschkolnig",
+      "jo-reads": "Jo R",
+    },
+  )
+  const { versions } = pageOf(null, {
+    aliases: aliasesOf([["Jo Reads", "@jo-reads"]]),
+    people: { creators: [{ name: "Jo Reads" }], editors: [] },
+  })
+  const jo = versions.flatMap((v) => v.changes).find((c) => c.summary === "A clearer start")
+  assert.deepEqual([jo.who, jo.role], ["Jo Reads", "author"])
+  const h = historyData({
+    merge: [["Caroline Laschkolnig", "Caroline"]],
+    declined: [{ kind: "note", number: 4, date: "2026-12-01", who: { name: "caroline" } }],
+  })
+  assert.deepEqual(h.aliases, { caroline: "Caroline Laschkolnig" })
+  assert.equal(h.declined[0].who.name, "Caroline Laschkolnig")
 })
