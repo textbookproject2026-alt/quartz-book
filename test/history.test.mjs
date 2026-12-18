@@ -7,13 +7,20 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import {
+  catFileTexts,
   historyData,
   historyPageMarkdown,
   historySummary,
   markerCurrent,
   otherBranch,
+  pageHistory,
+  parsePublishes,
+  PUBLISH_FORMAT,
+  pageKey,
+  queryLinks,
+  renderedWords,
   roleOf,
-  swimlaneSvg,
+  wordChange,
 } from "../builder/lib.mjs"
 import {
   COMMIT_INFO_FORMAT,
@@ -242,131 +249,271 @@ test("roles in the history: the page's (or book's) authors and editors by name o
   assert.equal(roleOf({ who: "automation", automation: true }, people), null)
 })
 
-const histFiles = {
-  "chapters/c.md": {
-    published: [
-      {
-        sha: "b".repeat(40),
-        date: "2026-10-08T10:00:00+02:00",
-        who: "ann-a",
-        message: "Update c.md: Tidy (#3)",
-        body: "",
-      },
-      {
-        sha: "a".repeat(40),
-        date: "2026-09-01T10:00:00Z",
-        who: "automation",
-        automation: true,
-        message: "Create c.md",
-        body: "",
-        path: "chapters/old c.md",
-      },
-      {
-        sha: "d".repeat(40),
-        date: "2026-08-01T10:00:00Z",
-        who: "ann-a",
-        message: "Update c.md",
-        body: "",
-        path: "chapters/c.md",
-      },
-    ],
-    drafts: [
-      {
-        sha: "c".repeat(40),
-        date: "2026-10-09T10:00:00Z",
-        who: "gobi10k",
-        message: "Edit ¶2 of c.md: A clearer sentence",
-        body: "",
-      },
-    ],
-    releases: { "v2026.1": "a".repeat(40) },
-  },
-}
-const histPages = {
-  "chapters/c.md": {
-    url: "/chapters/c",
-    title: "C <one>",
-    people: { creators: [{ name: "Ann", github: "ann-a" }], editors: [] },
-  },
-}
-const histReleases = [{ tag: "v2026.1", date: "2026-09-15T12:00:00Z", commit: "a".repeat(40) }]
-
-test("history.json: per page, published and being edited, with roles and summaries; releases; deterministic", () => {
-  const h = historyData({ files: histFiles, pages: histPages, releases: histReleases })
-  assert.deepEqual(h, {
-    version: 1,
-    declined: [],
-    releases: [{ tag: "v2026.1", date: "2026-09-15" }],
-    pages: [
-      {
-        path: "/chapters/c",
-        source: "chapters/c.md",
-        title: "C <one>",
-        published: [
-          {
-            sha: "b".repeat(40),
-            date: "2026-10-08",
-            who: "ann-a",
-            role: "author",
-            summary: "Tidy",
-            pr: 3,
-          },
-          {
-            sha: "a".repeat(40),
-            date: "2026-09-01",
-            who: "",
-            role: null,
-            summary: "First published",
-            path: "chapters/old c.md",
-          },
-          {
-            sha: "d".repeat(40),
-            date: "2026-08-01",
-            who: "ann-a",
-            role: "author",
-            summary: "Text changed",
-          },
-        ],
-        drafts: [
-          {
-            sha: "c".repeat(40),
-            date: "2026-10-09",
-            who: "gobi10k",
-            role: "contributor",
-            summary: "A clearer sentence",
-          },
-        ],
-        releases: { "v2026.1": "a".repeat(40) },
-      },
-    ],
+test("words: what a reader sees, so formatting, front matter and link targets aren't changes", () => {
+  assert.deepEqual(
+    renderedWords("---\ntitle: X\n---\nA **bold** [link](https://x.org) it's [[a/b|shown]]."),
+    ["A", "bold", "link", "it's", "shown"],
+  )
+  assert.deepEqual(wordChange("One two three.", "One *two* three."), { added: 0, removed: 0 })
+  assert.deepEqual(wordChange("---\ntitle: A\n---\nSame.", "---\ntitle: B\n---\nSame."), {
+    added: 0,
+    removed: 0,
   })
-  assert.deepEqual(historyData({ files: histFiles, pages: histPages, releases: histReleases }), h)
+  assert.deepEqual(wordChange("One two three four.", "One 2 three four five."), {
+    added: 2,
+    removed: 1,
+  })
+  assert.deepEqual(wordChange("", "New page here."), { added: 3, removed: 0 })
 })
 
-test("the swimlane: a static SVG, lanes, a dot per change with its summary, releases as rules; escaped", () => {
-  const h = historyData({ files: histFiles, pages: histPages, releases: histReleases })
-  const svg = swimlaneSvg(h)
-  assert.match(svg, /^<svg class="tb-swimlane" viewBox="0 0 760 \d+" role="img"/)
-  for (const lane of ["Proposed", "Being edited", "Published"])
-    assert.ok(svg.includes(`>${lane}</text>`))
-  assert.equal((svg.match(/<circle class="tb-swim-dot" data-lane="2"/g) ?? []).length, 3)
-  assert.equal((svg.match(/<circle class="tb-swim-dot" data-lane="1"/g) ?? []).length, 1)
-  assert.ok(svg.includes('<line class="tb-swim-release"'))
-  assert.ok(svg.includes(">2026.1</text>"))
-  assert.ok(svg.includes("<title>2026-10-09 · C &lt;one&gt;: A clearer sentence (gobi10k)</title>"))
-  assert.ok(!svg.includes("<script"))
+// A book as the platform makes one: a first commit by the platform, drafts edited by
+// people, Publish chapter (one commit naming its drafts commits), Publish all (a
+// merge), direct commits on the live branch, and what still waits on drafts.
+const pub = mkdtempSync(join(tmpdir(), "publishes-"))
+after(() => rmSync(pub, { recursive: true, force: true }))
+const pgit = (...args) =>
+  execFileSync("git", ["-C", pub, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim()
+const at = (who, date) => ({
+  ...process.env,
+  GIT_AUTHOR_NAME: who[0],
+  GIT_AUTHOR_EMAIL: who[1],
+  GIT_COMMITTER_NAME: who[0],
+  GIT_COMMITTER_EMAIL: who[1],
+  GIT_AUTHOR_DATE: date,
+  GIT_COMMITTER_DATE: date,
+})
+const pcommit = (who, message, text, date) => {
+  mkdirSync(join(pub, "chapters"), { recursive: true })
+  writeFileSync(join(pub, "chapters/c.md"), text)
+  pgit("add", "-A")
+  execFileSync("git", ["-C", pub, "commit", "-q", "-m", message], { env: at(who, date) })
+  return pgit("rev-parse", "HEAD")
+}
+const REQUESTS = ["book-requests", "book-requests@example.org"]
+const page = (words) => `---\ntitle: C\n---\n\n${words}\n`
+pgit("init", "-q", "-b", "main")
+pcommit(
+  REQUESTS,
+  "A new book from request #1",
+  page("The first words of the page."),
+  "2026-03-01T09:00:00Z",
+)
+pgit("checkout", "-q", "-b", "drafts")
+const d1 = pcommit(
+  SIGNED_IN,
+  "Edit ¶1 of c.md: A clearer start",
+  page("The clearer words of the page."),
+  "2026-03-02T09:00:00Z",
+)
+const d2 = pcommit(
+  MAINTAINER,
+  "Set the page's details",
+  page("The clearer words of the page.").replace("title: C", "title: C!"),
+  "2026-03-02T10:00:00Z",
+)
+pgit("checkout", "-q", "main")
+pcommit(
+  APP,
+  `Published “C”\n\nPublished by Ann Author (member m-1) via the author site: this chapter only.\n\nPublishes-commit: ${d1}\nPublishes-commit: ${d2}`,
+  page("The clearer words of the page.").replace("title: C", "title: C!"),
+  "2026-03-03T09:00:00Z",
+)
+pgit("checkout", "-q", "drafts")
+// quartz-book's drafts sync: the live branch merged into drafts, by the platform.
+execFileSync(
+  "git",
+  ["-C", pub, "merge", "-q", "--no-ff", "-m", "Bring the live book's changes into drafts", "main"],
+  {
+    env: at(APP, "2026-03-03T10:00:00Z"),
+  },
+)
+pcommit(
+  MAINTAINER,
+  "Update c.md: Tidy (#3)",
+  page("The clearer words of the tidy page."),
+  "2026-03-04T09:00:00Z",
+)
+pgit("checkout", "-q", "main")
+execFileSync("git", ["-C", pub, "merge", "-q", "--no-ff", "-m", "Publish", "drafts"], {
+  env: at(APP, "2026-03-05T09:00:00Z"),
+})
+pcommit(
+  MAINTAINER,
+  "Trailing spaces",
+  page("The clearer words of the tidy page.   "),
+  "2026-03-05T10:00:00Z",
+)
+pcommit(MAINTAINER, "Bold", page("The **clearer** words of the tidy page."), "2026-03-05T11:00:00Z")
+pgit("checkout", "-q", "drafts")
+pcommit(
+  SIGNED_IN,
+  "Edit ¶1 of c.md: One more word",
+  page("The clearer words of the tidy page, again."),
+  "2026-03-06T09:00:00Z",
+)
+pcommit(
+  OLD_BOT,
+  "Housekeeping",
+  page("The clearer words of the tidy page, again!"),
+  "2026-03-07T09:00:00Z",
+)
+
+const pageOf = (readTexts) =>
+  pageHistory({
+    git: pgit,
+    file: "chapters/c.md",
+    liveRef: "main",
+    draftsRef: "drafts",
+    publishes: parsePublishes(
+      pgit("log", "--first-parent", "-z", `--format=${PUBLISH_FORMAT}`, "main"),
+    ),
+    info: parseCommitInfo(
+      pgit("log", "--no-merges", "-z", `--format=${COMMIT_INFO_FORMAT}`, "main", "drafts"),
+    ),
+    automation: (x) => /\[bot\]|book-requests|aldogobot/i.test(`${x.name} ${x.email}`),
+    members: new Map(),
+    people: { creators: [{ name: "Ann Author" }], editors: [] },
+    readTexts,
+  })
+
+test("a page's versions are its publishes: changes folded in, bots and no-word changes out, minor marked, the rest waiting", () => {
+  const { versions, waiting } = pageOf(catFileTexts(pub))
+  assert.deepEqual(
+    versions.map(({ sha, base, ...v }) => ({ ...v, base: !!base })),
+    [
+      { date: "2026-03-01", added: 6, removed: 0, changes: [], base: false },
+      {
+        date: "2026-03-03",
+        added: 1,
+        removed: 1,
+        // Ann's change to the page's details left the words as they were: not listed.
+        changes: [
+          { date: "2026-03-02", who: "jo-reads", role: "contributor", summary: "A clearer start" },
+        ],
+        base: true,
+      },
+      {
+        date: "2026-03-05",
+        added: 1,
+        removed: 0,
+        changes: [
+          { date: "2026-03-04", who: "Ann Author", role: "author", summary: "Tidy", pr: 3 },
+        ],
+        base: true,
+      },
+      // Trailing spaces only: no version. Bold only: a minor one.
+      {
+        date: "2026-03-05",
+        added: 0,
+        removed: 0,
+        minor: true,
+        changes: [{ date: "2026-03-05", who: "Ann Author", role: "author", summary: "Bold" }],
+        base: true,
+      },
+    ],
+  )
+  assert.deepEqual(waiting, [
+    { date: "2026-03-06", who: "jo-reads", role: "contributor", summary: "One more word" },
+  ])
+  // The same answer reading one text at a time, without the batch.
+  assert.deepEqual(pageOf(null), { versions, waiting })
+
+  const h = historyData({
+    pages: [{ url: "/chapters/c", source: "chapters/c.md", title: "C <one>", versions, waiting }],
+    releases: [{ tag: "v2026", date: "2026-03-04T12:00:00Z" }],
+  })
+  assert.equal(h.version, 2)
+  assert.deepEqual(
+    h.pages[0].versions.map((v) => v.id),
+    ["2026-03-05-2", "2026-03-05", "2026-03-03", "2026-03-01"],
+  )
+  assert.deepEqual(h.releases, [{ tag: "v2026", date: "2026-03-04" }])
+  assert.equal(
+    JSON.stringify(
+      historyData(
+        h.pages.length
+          ? {
+              pages: [
+                {
+                  url: "/chapters/c",
+                  source: "chapters/c.md",
+                  title: "C <one>",
+                  versions,
+                  waiting,
+                },
+              ],
+              releases: [{ tag: "v2026", date: "2026-03-04T12:00:00Z" }],
+            }
+          : {},
+      ),
+    ),
+    JSON.stringify(h),
+  )
+
   const md = historyPageMarkdown(h, { repo: "o/b" })
   assert.match(md, /^---\ntitle: Book history\ntbBuilderPage: true\n/)
-  assert.ok(md.includes("<div data-tb-book-history></div>"))
+  assert.ok(!md.includes("<script"))
+  // The activity bar: a linked bar for March 2026, the release as a labelled rule.
+  assert.match(
+    md,
+    /<a class="tb-activity-month" data-tb-href="\?month=2026-03#m-2026-03" aria-label="March 2026: 4 published versions">/,
+  )
+  assert.ok(md.includes('class="tb-activity-release-label"'))
+  assert.ok(md.includes(">2026 edition</text>"))
+  // Rows: page, people with role, summary, words, Changes on the page itself; minor marked.
+  assert.ok(md.includes('<section class="tb-rc-month" id="m-2026-03">'))
+  assert.ok(md.includes("<h3>5 March 2026</h3>"))
   assert.ok(
     md.includes(
-      "- **2026.1**, 2026-09-15: [the book as it was](https://github.com/o/b/tree/v2026.1)",
+      '<a class="tb-vrow-page" href="/chapters/c">C &lt;one&gt;</a><span class="tb-vrow-people"><span class="tb-person">Ann Author <span class="tb-role" data-role="author">Author</span></span></span>',
     ),
   )
-  assert.ok(md.includes("- 2026-10-08, [C &lt;one&gt;](/chapters/c): Tidy (ann-a)"))
+  assert.ok(
+    md.includes(
+      '<span class="tb-words"><span class="tb-words-add">+1</span> / <span class="tb-words-del">−0</span> words</span>',
+    ),
+  )
+  assert.ok(md.includes('data-tb-href="/chapters/c?changes=2026-03-05-2"'))
+  assert.match(
+    md,
+    /<li class="tb-vrow" data-state="published" data-page="chapters-c" data-person="ann-author" data-minor>/,
+  )
+  // A PR stays reachable as a small discussion link; nothing names a hash or a branch.
+  assert.ok(md.includes('<li class="tb-vchange" id="pr-3">'))
+  assert.ok(
+    md.includes('<a class="tb-discussion" href="https://github.com/o/b/pull/3">discussion</a>'),
+  )
+  assert.doesNotMatch(md, /[0-9a-f]{40}|drafts|main\b/)
+  assert.ok(md.includes('data-state="waiting"'))
+  assert.ok(md.includes("2026 edition · 4 March 2026 · "))
+  // Filters: links with query parameters, and CSS on the fragment for no script.
+  assert.ok(md.includes('<a data-tb-href="?page=chapters-c#f-page-chapters-c">C &lt;one&gt;</a>'))
+  assert.ok(md.includes('<a data-tb-href="?person=jo-reads#f-person-jo-reads">jo-reads</a>'))
+  assert.ok(md.includes('<a data-tb-href="?state=declined#f-state-declined">Declined</a>'))
+  assert.ok(
+    md.includes(
+      '.tb-rc:not(.tb-rc-js):has(#f-page-chapters-c:target) .tb-vrow:not([data-page~="chapters-c"])',
+    ),
+  )
+  assert.ok(md.includes('<input type="checkbox" id="tb-rc-minor"> Show minor changes'))
+  // Query links survive Quartz's link crawler as data-tb-href, and are links again once built.
+  assert.equal(
+    queryLinks(
+      '<a class="x" data-tb-href="?page=a#f">A</a><a data-tb-href="/c?changes=1">C</a><a href="/c">D</a>',
+    ),
+    '<a class="x" href="?page=a#f">A</a><a href="/c?changes=1">C</a><a href="/c">D</a>',
+  )
+  assert.equal(pageKey("index.md"), "index")
+  assert.equal(
+    pageKey("chapters/Definitions/Example concept.md"),
+    "chapters-definitions-example-concept",
+  )
 })
 
-test("declined (batch 2c): a fourth lane of crossed rings, and a plain list that works without a script; reader text stays text", () => {
+test("declined on /history: who, why and the comments, without a script; reader text stays text", () => {
   const declined = [
     {
       kind: "edit",
@@ -374,12 +521,14 @@ test("declined (batch 2c): a fourth lane of crossed rings, and a plain list that
       url: "https://github.com/o/b/pull/14",
       date: "2026-10-09",
       proposed: "2026-10-08",
-      summary: "A [link](javascript:alert(1)) <b>bold</b>",
+      summary: "A <b>bold</b> idea",
       who: { name: "Ann *Reader*" },
       files: ["chapters/c.md"],
       reason: "We keep the\noriginal wording.",
       decliner: "Alec Gordon",
-      comments: [],
+      comments: [
+        { id: 1, member: "m-1", name: "Ed <i>", date: "2026-10-10", text: "Agreed <script>" },
+      ],
     },
     {
       kind: "note",
@@ -394,32 +543,28 @@ test("declined (batch 2c): a fourth lane of crossed rings, and a plain list that
       comments: [],
     },
   ]
-  const h = historyData({ files: histFiles, pages: histPages, releases: histReleases, declined })
+  const h = historyData({
+    pages: [{ url: "/chapters/c", source: "chapters/c.md", title: "C", versions: [], waiting: [] }],
+    declined,
+  })
   assert.deepEqual(
     h.declined.map((d) => d.number),
     [14, 9],
   )
-  const svg = swimlaneSvg(h)
-  assert.ok(svg.includes(">Declined</text>"))
-  assert.ok(
-    svg.includes(
-      '<g class="tb-swim-dot tb-swim-declined" data-lane="3" data-number="14" tabindex="0" fill="none" stroke="currentColor" stroke-width="1.5"><title>2026-10-09 · C &lt;one&gt;: declined: A [link](javascript:alert(1)) &lt;b&gt;bold&lt;/b&gt; (Ann *Reader*)</title>',
-    ),
-  )
-  assert.equal((svg.match(/tb-swim-declined/g) ?? []).length, 2)
-  assert.match(svg, /2 declined/)
   const md = historyPageMarkdown(h, { repo: "o/b" })
-  assert.ok(md.includes("## Recently declined"))
   assert.ok(
     md.includes(
-      "- 2026-10-09, [#14](https://github.com/o/b/pull/14): A \\[link\\]\\(javascript:alert\\(1\\)\\) &lt;b&gt;bold&lt;/b&gt; (Ann \\*Reader\\*). Declined by Alec Gordon: We keep the original wording\\.",
+      '<li class="tb-vrow" id="pr-14" data-state="declined" data-page="chapters-c" data-person="ann-reader" data-number="14" data-kind="edit">',
     ),
-    md,
   )
-  assert.ok(
-    md.includes("- 2026-10-01, #9: s (a reader). Declined: No reason was recorded."),
-    "a link that isn't GitHub's is not a link",
-  )
+  assert.ok(md.includes("A &lt;b&gt;bold&lt;/b&gt; idea"))
+  assert.ok(md.includes("Declined by Alec Gordon on 9 October 2026."))
+  assert.ok(md.includes("We keep the\noriginal wording."))
+  assert.ok(md.includes("Ed &lt;i&gt; · 10 October 2026"))
+  assert.ok(md.includes("Agreed &lt;script&gt;"))
+  assert.ok(md.includes('<li class="tb-vrow" id="issue-9" data-state="declined"'))
+  assert.ok(md.includes("No reason was recorded."))
+  assert.ok(!md.includes('href="javascript'), "a link that isn't GitHub's is not a link")
 })
 
 test("the marker names the other branch's head: a build is stale when either branch moves", () => {
@@ -510,29 +655,16 @@ test("history names (13 Oct fixes): the member who acted, never the platform's a
     "missing word one",
   )
   const h = historyData({
-    files: {
-      "chapters/chapter-01.md": {
-        published: [
-          {
-            sha: "a".repeat(40),
-            date: "2026-10-14T10:00:00Z",
-            who: "",
-            automation: true,
-            message: "Contents: chapter-01.md moved",
-            body: "",
-          },
-        ],
-        drafts: [],
-        releases: {},
+    pages: [
+      {
+        url: "/chapters/chapter-01",
+        source: "chapters/chapter-01.md",
+        title: "Chapter 1",
+        versions: [{ sha: "a".repeat(40), date: "2026-10-14", added: 1, removed: 0, changes: [] }],
+        waiting: [],
       },
-    },
-    pages: {
-      "chapters/chapter-01.md": { url: "/chapters/chapter-01", title: "Chapter 1", people: {} },
-    },
-    releases: [],
+    ],
   })
-  assert.equal(h.pages[0].published[0].who, "")
-  assert.equal(h.pages[0].published[0].summary, "Contents: Chapter 1 moved")
   const md = historyPageMarkdown(h, { repo: "o/r" })
   assert.doesNotMatch(md, /the platform|\(\)/)
 })

@@ -41,6 +41,10 @@ import {
   creatorsOf,
   editorsOf,
   historyData,
+  pageHistory,
+  catFileTexts,
+  parsePublishes,
+  PUBLISH_FORMAT,
   historyPageMarkdown,
   pageTitle,
   platformPeopleOf,
@@ -291,51 +295,31 @@ try {
       : []
   // The book's version history isn't needed to serve the text either: if it
   // fails, the /history page says there is none yet, and the build says so.
-  let history = historyData({ files: {}, pages: {}, releases: [], declined: [] })
+  let history = historyData({})
   try {
     const historyFiles = [...new Set([...lsMd(liveRef), ...lsMd(draftsRef)])].sort()
+    const refs = [liveRef, draftsRef].filter(Boolean)
     const allInfo = parseCommitInfo(
-      git(
-        book,
-        "log",
-        "--no-merges",
-        "-z",
-        `--format=${COMMIT_INFO_FORMAT}`,
-        ...[liveRef, draftsRef].filter(Boolean),
-      ),
+      refs.length
+        ? git(book, "log", "--no-merges", "-z", `--format=${COMMIT_INFO_FORMAT}`, ...refs)
+        : "",
     )
-    const follow = (range, file) =>
-      revisionsOf(
-        parseFollowLog(
-          git(
-            book,
-            "log",
-            "--follow",
-            "--no-merges",
-            "-M",
-            "--name-status",
-            "-z",
-            "--format=%x1e%H",
-            range,
-            "--",
-            file,
-          ),
-        ),
-        allInfo,
-        automation,
-        members,
-      ).map((r) => ({ ...r, body: allInfo.get(r.sha)?.body ?? "" }))
+    const publishes = parsePublishes(
+      liveRef
+        ? git(book, "log", "--first-parent", "-z", `--format=${PUBLISH_FORMAT}`, liveRef)
+        : "",
+    )
     const releases = git(
       book,
       "for-each-ref",
-      "--format=%(refname:short)%09%(creatordate:iso-strict)%09%(*objectname)%09%(objectname)",
+      "--format=%(refname:short)%09%(creatordate:iso-strict)",
       "refs/tags/v*",
     )
       .split("\n")
       .filter(Boolean)
       .map((line) => {
-        const [tag, date, peeled, own] = line.split("\t")
-        return { tag, date, commit: peeled || own }
+        const [tag, date] = line.split("\t")
+        return { tag, date }
       })
     const readAt = (ref, file) => {
       try {
@@ -346,37 +330,48 @@ try {
     }
     const indexFm = frontOf(readAt(liveRef ?? draftsRef ?? "HEAD", "index.md"))
     const bookPeople = { creators: creatorsOf(indexFm), editors: editorsOf(indexFm) }
-    const historyFilesData = {}
-    const historyPages = {}
-    for (const file of historyFiles) {
+    const info = historyFiles.map((file) => {
       const text = readAt(liveRef ?? "HEAD", file) ?? readAt(draftsRef, file) ?? ""
+      return { file, text, title: pageTitle(text, file) }
+    })
+    // A file named in a summary reads as its page's title ("chapter-01.md" -> "Chapter 1").
+    const titles = new Map()
+    for (const { file, title } of info) {
+      titles.set(file, title)
+      if (!titles.has(file.split("/").pop())) titles.set(file.split("/").pop(), title)
+    }
+    const named = (s) => s.replace(/[\w./-]+\.md\b/g, (f) => titles.get(f) ?? f)
+    const pages = info.map(({ file, text, title }) => {
       const fm = frontOf(text)
       const creators = creatorsOf(fm)
       const editors = editorsOf(fm)
-      historyPages[file] = {
+      return {
         url: quartzUrl(file, ""),
-        title: pageTitle(text, file),
-        people: {
-          creators: creators.length ? creators : bookPeople.creators,
-          editors: editors.length ? editors : bookPeople.editors,
-        },
+        source: file,
+        title,
+        ...pageHistory({
+          git: (...args) => git(book, ...args),
+          file,
+          liveRef,
+          draftsRef,
+          publishes,
+          info: allInfo,
+          automation,
+          members,
+          people: {
+            creators: creators.length ? creators : bookPeople.creators,
+            editors: editors.length ? editors : bookPeople.editors,
+          },
+          named,
+          readTexts: catFileTexts(book),
+        }),
       }
-      historyFilesData[file] = {
-        published: liveRef ? follow(liveRef, file) : [],
-        drafts: liveRef && draftsRef ? follow(`${liveRef}..${draftsRef}`, file) : [],
-        releases: Object.fromEntries(
-          releases.map((r) => [
-            r.tag,
-            git(book, "log", "-1", "--format=%H", r.commit, "--", file) || null,
-          ]),
-        ),
-      }
-    }
+    })
     // What the authors declined (batch 2c): the function's /api/history, read with the
     // App; the build has no GitHub access of its own. Without an answer the history
     // still builds, and the page's script asks again when it is opened.
     const declined = facts.revisionEndpoint ? await fetchDeclined(facts.revisionEndpoint) : []
-    history = historyData({ files: historyFilesData, pages: historyPages, releases, declined })
+    history = historyData({ pages, releases, declined })
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }
