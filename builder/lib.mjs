@@ -2638,6 +2638,16 @@ export function historySummary(subject = "", body = "") {
   return { summary: s || null, pr, ...(issue ? { issue } : {}) }
 }
 
+/**
+ * A listed author or editor whose GitHub login this is (frontmatter `authors:` /
+ * `editors:` entries with `github:`), or undefined: the history names them, not the
+ * login their signed-in edits carry.
+ */
+export const listedLogin = (who, { creators = [], editors = [] } = {}) => {
+  const w = String(who ?? "").toLowerCase()
+  return w ? [...creators, ...editors].find((p) => p.github?.toLowerCase() === w) : undefined
+}
+
 /** A history entry's person in their role on the page: author, editor, contributor, or null (automation). */
 export function roleOf(rev, { creators = [], editors = [] } = {}) {
   if (rev.automation) return null
@@ -2645,6 +2655,11 @@ export function roleOf(rev, { creators = [], editors = [] } = {}) {
   const is = (p) => p.name.toLowerCase() === who || p.github?.toLowerCase() === who
   if (creators.some(is)) return "author"
   if (editors.some(is)) return "editor"
+  // A shared account named for listed people only ("Ann Author and Bo Writer"): theirs.
+  const parts = who.split(/\s*(?:,|&|\band\b)\s*/).filter(Boolean)
+  const named = (list) => parts.every((n) => list.some((p) => p.name.toLowerCase() === n))
+  if (parts.length > 1 && named(creators)) return "author"
+  if (parts.length > 1 && named([...creators, ...editors])) return "editor"
   return "contributor"
 }
 
@@ -3088,6 +3103,11 @@ export const nameHash = (name) =>
     .update(nameKey(String(name).replace(/^@/, "")))
     .digest("hex")
 
+/** The author site's Publish chapter commit ("Published “Chapter 1”"), and who it says published it. */
+const PUBLISHED_CHAPTER = /^Published “/
+const PUBLISHED_BY =
+  /^Published by (.+?) \(member (m-[a-z0-9][a-z0-9-]{0,39})\) via the author site/m
+
 /** A Publish chapter commit's drafts commits: its "Publishes-commit: <sha>" lines. */
 export const publishedCommits = (body = "") =>
   [...String(body).matchAll(/^Publishes-commit: ([0-9a-f]{40})$/gm)].map((m) => m[1])
@@ -3207,7 +3227,7 @@ export function pageHistory({
     return {
       ...(rev.reader && !hide ? { sha } : {}),
       date: dateOnly(c.date),
-      who: hide ? "" : rev.who,
+      who: hide ? "" : (listedLogin(rev.who, people)?.name ?? rev.who),
       role: hide ? null : roleOf(rev, people),
       summary: said(sha, summary),
       ...(pr ? { pr } : {}),
@@ -3230,7 +3250,16 @@ export function pageHistory({
       inside = log(`${c.parents[0]}..${c.parents[1]}`).filter((s) => touched.has(s))
     else {
       const named = publishedCommits(c.body)
-      inside = named.length ? named.filter((s) => touched.has(s)) : [sha]
+      if (named.length) inside = named.filter((s) => touched.has(s))
+      else if (PUBLISHED_CHAPTER.test(c.body) && draftsRef) {
+        // Publish chapter from before its Publishes-commit lines: the drafts commits to
+        // this page it took live, those not on the live branch before it, up to its time.
+        const at = Date.parse(c.date)
+        inside = log(`${c.parents[0]}..${draftsRef}`).filter(
+          (s) => touched.has(s) && !(Date.parse(info.get(s)?.date ?? "") > at),
+        )
+        if (!inside.length) inside = [sha]
+      } else inside = [sha]
     }
     inside = inside.filter((s) => !claimed.has(s)).sort(byDate)
     for (const s of inside) claimed.add(s)
@@ -3252,6 +3281,19 @@ export function pageHistory({
               o.who === c.who && o.summary === c.summary && o.pr === c.pr && o.issue === c.issue,
           ) === i,
       )
+    // A publish that names nobody (Publish chapter before its trailer found no drafts
+    // commits): the person who published it, as the author site wrote it.
+    if (!changes.length && PUBLISHED_CHAPTER.test(c.body)) {
+      const by = PUBLISHED_BY.exec(c.body)
+      const who = by && (members?.get(by[2]) || by[1])
+      if (who && !hidden(who) && !(typeof automation === "function" && automation({ name: who })))
+        changes.push({
+          date: dateOnly(c.date),
+          who,
+          role: roleOf({ who }, people),
+          summary: diffSummary(paraDiff(before, after), { first: !prev }),
+        })
+    }
     versions.push({
       sha,
       date: dateOnly(c.date),
@@ -3321,14 +3363,39 @@ export function pageHistory({
  * of Read this version (?version=<id>). `releases`: [{ tag, date }]. `declined`: the
  * function's declined items (public fields), kept as they are.
  */
-export function historyData({ pages = [], releases = [], declined = [], hidden = [] }) {
+export function historyData({
+  pages = [],
+  releases = [],
+  declined = [],
+  hidden = [],
+  people = { creators: [], editors: [] },
+}) {
   const hide = hiddenNames(hidden)
+  // Listed authors' and editors' GitHub logins, with their names: what readers' items
+  // signed in with that login are shown as (the page's script, and declined ones here).
+  const logins = Object.fromEntries(
+    [...people.creators, ...people.editors]
+      .filter((p) => p.github)
+      .map((p) => [p.github.toLowerCase(), p.name]),
+  )
+  const named = (who) => {
+    const name =
+      who &&
+      (logins[String(who.github ?? "").toLowerCase()] ??
+        logins[String(who.name ?? "").toLowerCase()])
+    return name ? { ...who, name } : who
+  }
   return {
     version: HISTORY_VERSION,
     hidden: [...new Set(hidden.map(nameHash))].sort(),
+    ...(Object.keys(logins).length ? { logins } : {}),
     declined: declined
       .filter((d) => d && Number.isInteger(d.number) && typeof d.date === "string")
-      .map((d) => (hide(d.who?.name) || hide(d.who?.github) ? { ...d, who: null } : d))
+      .map((d) =>
+        hide(d.who?.name) || hide(d.who?.github)
+          ? { ...d, who: null }
+          : { ...d, who: named(d.who) },
+      )
       .sort((a, b) => b.date.localeCompare(a.date) || b.number - a.number),
     releases: [...releases]
       .sort((a, b) => a.date.localeCompare(b.date) || a.tag.localeCompare(b.tag))
@@ -3362,9 +3429,12 @@ export const releaseLabel = (tag) => {
 /** The people behind a version or waiting change, each once, in order: [{ who, role }]. */
 export const peopleOfChanges = (changes) => {
   const seen = new Map()
-  for (const c of changes)
-    if (c.who && !seen.has(c.who.toLowerCase())) seen.set(c.who.toLowerCase(), c)
-  return [...seen.values()].map(({ who, role }) => ({ who, role }))
+  // "a reader" is each reader once (their commit, whose name the page asks for).
+  for (const c of changes) {
+    const k = c.sha ?? c.who?.toLowerCase()
+    if (c.who && !seen.has(k)) seen.set(k, c)
+  }
+  return [...seen.values()].map(({ who, role, sha }) => ({ who, role, ...(sha ? { sha } : {}) }))
 }
 
 /** A filter key: letters, digits and hyphens, so it is an id, a query value and a CSS value. */
@@ -3513,8 +3583,8 @@ const wordsHtml = (v) =>
   `<span class="tb-words" aria-label="${v.added} words added, ${v.removed} removed"><span class="tb-words-add">+${v.added}</span> <span class="tb-words-del">−${v.removed}</span></span>`
 
 /** A name, and a badge only for an Author or an Editor (a contributor is the default). */
-const personHtml = ({ who, role }) =>
-  `<span class="tb-person">${escHtml(who)}${role === "author" || role === "editor" ? ` <span class="tb-role" data-role="${role}">${role === "author" ? "Author" : "Editor"}</span>` : ""}</span>`
+const personHtml = ({ who, role, sha }) =>
+  `<span class="tb-person"${sha ? ` data-reader-sha="${sha}"` : ""}>${escHtml(who)}${role === "author" || role === "editor" ? ` <span class="tb-role" data-role="${role}">${role === "author" ? "Author" : "Editor"}</span>` : ""}</span>`
 const peopleHtml = (people) =>
   people.length ? `<span class="tb-vrow-people">${people.map(personHtml).join(", ")}</span>` : ""
 

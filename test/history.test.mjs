@@ -11,6 +11,7 @@ import {
   diffHtml,
   diffSummary,
   hiddenNames,
+  listedLogin,
   nameHash,
   paraDiff,
   timelineSvg,
@@ -824,4 +825,111 @@ test("the timeline: a dot per publish linking to its row, months labelled, the n
   assert.ok(svg.includes(">2025 edition</text>"))
   assert.equal((svg.match(/tb-tl-new/g) ?? []).length, 1)
   assert.equal(timelineSvg([]), "")
+})
+
+test("a listed author's GitHub login is shown as their name and role, in versions, waiting and declined", () => {
+  const people = {
+    creators: [{ name: "Ann Author", github: "ann-a" }],
+    editors: [{ name: "Ed Itor", github: "Ed-I" }],
+  }
+  assert.equal(listedLogin("ANN-A", people).name, "Ann Author")
+  assert.equal(listedLogin("ed-i", people).name, "Ed Itor")
+  assert.equal(listedLogin("someone", people), undefined)
+  assert.equal(listedLogin("", people), undefined)
+  // jo-reads signs in with GitHub; once listed as an author with that login, the history names her.
+  const { versions, waiting } = pageOf(null, {
+    people: {
+      creators: [{ name: "Jo Reads", github: "jo-reads" }, { name: "Ann Author" }],
+      editors: [],
+    },
+  })
+  const jo = [...versions.flatMap((v) => v.changes), ...waiting].filter((c) =>
+    /clearer|One more/.test(c.summary),
+  )
+  assert.ok(
+    jo.length === 2 && jo.every((c) => c.who === "Jo Reads" && c.role === "author"),
+    JSON.stringify(jo),
+  )
+  // history.json: the logins the page's script maps readers' items by; declined items mapped here.
+  const h = historyData({
+    people,
+    declined: [
+      { kind: "note", number: 4, date: "2026-12-01", who: { name: "ann-a", github: "ann-a" } },
+    ],
+  })
+  assert.deepEqual(h.logins, { "ann-a": "Ann Author", "ed-i": "Ed Itor" })
+  assert.equal(h.declined[0].who.name, "Ann Author")
+  assert.equal(historyData({}).logins, undefined)
+})
+
+test("a Publish chapter from before its Publishes-commit lines names the drafts edits it took live, else who published it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oldpublish-"))
+  try {
+    const g = (...a) =>
+      execFileSync("git", ["-C", dir, ...a], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim()
+    const put = (who, msg, words, date) => {
+      mkdirSync(join(dir, "chapters"), { recursive: true })
+      writeFileSync(join(dir, "chapters/c.md"), `---\ntitle: C\n---\n\n${words}\n`)
+      g("add", "-A")
+      execFileSync("git", ["-C", dir, "commit", "-q", "-m", msg], { env: at(who, date) })
+    }
+    const APP = [
+      "textbook-suggest-edit[bot]",
+      "1+textbook-suggest-edit[bot]@users.noreply.github.com",
+    ]
+    const BY = "\n\nPublished by Ann Author (member m-ann) via the author site: this chapter only."
+    g("init", "-q", "-b", "main")
+    put(
+      ["book-requests", "book-requests@example.org"],
+      "New book",
+      "One two three.",
+      "2026-03-01T09:00:00Z",
+    )
+    g("checkout", "-q", "-b", "drafts")
+    put(
+      ["Ann", "m-ann@users.noreply.confused4now.org"],
+      "Edit “C” (plainer)\n\nSent by Ann (member m-ann) via the author site.",
+      "One two four.",
+      "2026-03-02T09:00:00Z",
+    )
+    g("checkout", "-q", "main")
+    put(APP, `Published “C”${BY}`, "One two four.", "2026-03-03T09:00:00Z")
+    // A second one whose drafts edit can't be found (made on main): its publisher.
+    put(APP, `Published “C”${BY}`, "One two five.", "2026-03-04T09:00:00Z")
+    const live = g("rev-parse", "main")
+    const { versions } = pageHistory({
+      git: g,
+      file: "chapters/c.md",
+      liveRef: live,
+      draftsRef: "drafts",
+      publishes: parsePublishes(
+        g("log", "--first-parent", "-z", `--format=${PUBLISH_FORMAT}`, live),
+      ),
+      info: parseCommitInfo(
+        g("log", "--no-merges", "-z", `--format=${COMMIT_INFO_FORMAT}`, live, "drafts"),
+      ),
+      automation: (x) => /\[bot\]|book-requests/i.test(`${x.name} ${x.email}`),
+      members: new Map([["m-ann", "Ann Author"]]),
+      people: { creators: [{ name: "Ann Author" }], editors: [] },
+    })
+    assert.deepEqual(
+      versions.slice(1).map((v) => v.changes.map((c) => [c.who, c.role, c.summary])),
+      [[["Ann Author", "author", "Plainer"]], [["Ann Author", "author", "¶ 1: “four” → “five”"]]],
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("roles: a shared account named for listed people only is theirs", () => {
+  const people = {
+    creators: [{ name: "Ann Author" }, { name: "Bo Writer" }],
+    editors: [{ name: "Ed Itor" }],
+  }
+  assert.equal(roleOf({ who: "Ann Author and Bo Writer" }, people), "author")
+  assert.equal(roleOf({ who: "Ann Author & Ed Itor" }, people), "editor")
+  assert.equal(roleOf({ who: "Ann Author and Someone" }, people), "contributor")
 })
