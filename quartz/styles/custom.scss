@@ -1,3 +1,10 @@
 @use "./variables.scss" as *;
 
 // put your custom CSS here!
+
+// Checkboxes (task lists, and the reader forms' "This is urgent"): Quartz draws the
+// unticked box with the hairline colour, 1.7:1 on the dark background and 1.4:1 on
+// white. The muted text colour (6.7:1 and 6.1:1) meets WCAG's 3:1 for controls.
+input[type="checkbox"]:not(:checked) {
+  border-color: var(--tb-muted, var(--darkgray));
+}
