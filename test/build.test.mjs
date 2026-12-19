@@ -319,10 +319,14 @@ test("the fixture on its live branch", async (t) => {
     const html = b.read("chapters/chapter-01.html")
     assert.doesNotMatch(html, /href="#%5E/)
     assert.match(html, /href="#ref-bhaskar-1979"/)
+    // An entry ending in a link keeps its own id, and the one before keeps its own
+    // (keepBlockIds: the Obsidian plugin gave it to the paragraph before).
+    assert.match(html, /<p id="ref-bhaskar-1979">Bhaskar/)
+    assert.match(html, /<p id="ref-collier-1994">Collier/)
   })
 
   await t.test(
-    "every page starts its one bar with the home link: the header row, or the 404's sidebar",
+    "every page starts its one bar with the home link, in the header row (the 404 too)",
     () => {
       const pages = walkFiles(b.out)
         .map((p) => relative(b.out, p))
@@ -337,13 +341,16 @@ test("the fixture on its live branch", async (t) => {
       const link =
         '<p class="home-link"><a href="https://confused4now.org/" aria-label="Confused for Now (home)"><svg '
       for (const p of pages) {
-        // The "book" frame (extras' edit-on-github) draws the header row; the 404 keeps the default frame.
-        const start =
-          p === "404.html" ? '<div class="left sidebar">' : '<div class="tb-header-slot">'
-        assert.ok(b.read(p).includes(start + link), p)
+        // The "book" frame (extras' edit-on-github) draws the header row, the 404's too.
+        assert.ok(b.read(p).includes('<div class="tb-header-slot">' + link), p)
       }
       // The rest of the sidebar follows it; the book's title is in the header now.
       assert.doesNotMatch(b.read("chapters/chapter-01.html"), /<h2 class="page-title">/)
+      // The 404: the book's words and footer, not Quartz's.
+      const nf = b.read("404.html")
+      assert.match(nf, /<h1>Page not found<\/h1><p>This page isn’t in the book\./)
+      assert.doesNotMatch(nf, /private or doesn't exist|Created with/)
+      assert.match(nf, /<footer class="tb-footer">/)
     },
   )
 
