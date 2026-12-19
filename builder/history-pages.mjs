@@ -18,7 +18,7 @@
  * note on /history (shown by :target) linking where they lead now, and the page script
  * follows it at once.
  */
-import { dayLabel, escHtml, pageKey, timelineSvg } from "./history-view.mjs"
+import { dayLabel, escHtml, inPageLinks, pageKey, timelineSvg } from "./history-view.mjs"
 
 export { dayLabel, timelineSvg }
 
@@ -230,8 +230,16 @@ export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].i
  * the page as it is today. noindex; history mode (html.tb-history-mode) hides what would
  * edit or comment on today's text.
  */
-export function versionPageHtml(rendered, view, i, self, tl = "") {
+export function versionPageHtml(
+  rendered,
+  view,
+  i,
+  self = versionUrl(view.path, view.heads[i].id),
+  tl = "",
+) {
   const h = view.heads[i]
+  // Relative addresses made absolute (as from the page itself), so nothing is fetched or
+  // followed before <base> applies; <base> stays for addresses scripts build later.
   let html = rendered.replace(/<head>/, `<head><base href="${escHtml(view.path)}">`)
   html = html.replace(/<html([^>]*)>/, (m, attrs) =>
     /class="/.test(attrs)
@@ -248,12 +256,42 @@ export function versionPageHtml(rendered, view, i, self, tl = "") {
   const open = html.indexOf(">", a) + 1
   const close = html.indexOf("</article>", open)
   if (a < 0 || close < 0) return null
-  return (
-    html.slice(0, a) +
-    versionBar(view, i, self, tl) +
-    html.slice(a, open) +
-    `<div class="tb-vtext"><!--tb-vtext-->${h.html}<!--/tb-vtext--></div>` +
-    html.slice(close)
+  return inPageLinks(
+    absoluteUrls(
+      html.slice(0, a) +
+        versionBar(view, i, self, tl) +
+        html.slice(a, open) +
+        `<div class="tb-vtext"><!--tb-vtext-->${h.html}<!--/tb-vtext--></div>` +
+        html.slice(close),
+      view.path,
+    ),
+    self,
+  )
+}
+
+/**
+ * Relative addresses made absolute, as from the page itself (`path`), so nothing is fetched
+ * or followed before <base> applies; <base> stays for addresses scripts build later.
+ */
+export function absoluteUrls(html, path) {
+  const from = new URL(path, "https://book.invalid")
+  return html.replace(/(\s(?:href|src)=")(?![a-z][\w+.-]*:|\/|#)([^"]*)"/gi, (m, at, rel) => {
+    const u = new URL(rel.replace(/&amp;/g, "&"), from)
+    return `${at}${escHtml(u.pathname + u.search + u.hash)}"`
+  })
+}
+
+/**
+ * In a version's text, a link to a page the book no longer has (`has(path)` false) is its
+ * text, unlinked, with "(page since removed)" instead of a link to a 404.
+ */
+export function unlinkRemoved(html, has) {
+  return html.replace(/<!--tb-vtext-->[\s\S]*?<!--\/tb-vtext-->/, (text) =>
+    text.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/g, (m, attrs, inner) => {
+      const href = /\shref="(\/[^"#?]*)/.exec(attrs)?.[1]
+      if (!href || !/\bclass="[^"]*\binternal\b/.test(attrs) || has(href)) return m
+      return `<span class="tb-v-gone">${inner}</span> <span class="tb-v-gone-note">(page since removed)</span>`
+    }),
   )
 }
 
@@ -502,7 +540,7 @@ export const compareWorker = (
 // what changed since \`from\` marked on Quartz's rendering of both (history-view.mjs, the
 // code the builder marks each version's page with), both marked on the timeline. Each
 // comparison is cached at the edge for this deploy, and in the browser: versions never change.
-import { escHtml, pageKey, renderedDiff, timelineSvg } from "./history-view.mjs"
+import { escHtml, inPageLinks, pageKey, renderedDiff, timelineSvg } from "./history-view.mjs"
 
 const BUILD = ${JSON.stringify(build)}
 const ID = /^\\d{4}-\\d{2}-\\d{2}(?:-\\d+)?$/
@@ -553,8 +591,9 @@ export default {
     let out = template
       .replace(/<!--tb-vtext-->[\\s\\S]*?<!--\\/tb-vtext-->/, \`<!--tb-vtext-->\${html}<!--/tb-vtext-->\`)
       .replace(/<!--tb-vwhen-->[\\s\\S]*?<!--\\/tb-vwhen-->/, \`<!--tb-vwhen--><strong>Changes from \${day(d1.slice(0, 10))} to \${day(d2.slice(0, 10))}</strong><!--/tb-vwhen-->\`)
-      // The page's <base> is the page itself: in-page links name this address in full.
-      .replace(/href="[^"#]*#chg-1"/, \`href="\${escHtml(self)}#chg-1"\`)
+      // In-page links named the version's address; here they name this one (or lose a missing target).
+      .replaceAll(\`href="\${want}/v/\${to}#\`, 'href="#')
+    out = inPageLinks(out, self)
     // On the timeline: both ends marked, the stretch between them shaded (with no script too).
     out = out.replace(/<div class="tb-tl" data-tl="([^"]*)">[\\s\\S]*?<\\/svg><\\/div>/, (all, attr) => {
       try {
@@ -581,3 +620,19 @@ export default {
 /** _routes.json: the Function runs for /compare/ only; every other address is the static site as before. */
 export const COMPARE_ROUTES =
   JSON.stringify({ version: 1, include: ["/compare/*"], exclude: [] }) + "\n"
+
+/**
+ * A page's History links (⋯ → History, its noscript twin, any `…/v/latest`) whose version
+ * pages weren't written (a page the builder generates, like /community/contributors) go to
+ * the book's /history grid instead of a 404. `pageUrl`: the page's address; `has(url)`: is
+ * that page's version page in the output.
+ */
+export function historyLinksOrGrid(html, pageUrl, has) {
+  return html.replace(/<a\b[^>]*\shref="([^"]*\/v\/latest)"[^>]*>/g, (tag, href) => {
+    const url = new URL(href.replace(/&amp;/g, "&"), new URL(pageUrl, "https://book.invalid"))
+    if (has(url.pathname)) return tag
+    return tag
+      .replace(/\shref="[^"]*"/, ' href="/history"')
+      .replace(/\sdata-(?:book-history|path)="[^"]*"/g, "")
+  })
+}

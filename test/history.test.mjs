@@ -8,6 +8,8 @@ import { join } from "node:path"
 import { after, test } from "node:test"
 import {
   historyGridMarkdown,
+  historyLinksOrGrid,
+  unlinkRemoved,
   historyViews,
   pageTimeline,
   shadeScale,
@@ -1127,6 +1129,48 @@ test("a page's history is the page itself at each version: Quartz's rendering, t
   )
   assert.ok(page.includes('href="/chapters/c/v/2026-03-05-2" data-id="2026-03-05-2"'))
   assert.ok(/class="tb-tl-s2 tb-tl-cur" cx="[\d.]+" cy="20" r="7"/.test(page))
+  // In-page links stay on the version; a missing target loses its link; assets are absolute.
+  const linked = versionPageHtml(
+    '<html><head><link rel="preload" href="../prescript.js"><script src="./x.js?a=1&amp;b=2"></script></head><body><nav><a href="#h1" class="toc">H</a><a href="#gone">G</a><a href="#">t</a></nav><article><p>x</p></article></body></html>',
+    { ...v, heads: [view.heads[0], { ...h, html: '<h2 id="h1">H</h2>' }] },
+    1,
+  )
+  assert.ok(
+    linked.includes(
+      '<a href="/chapters/c/v/2026-03-01#h1" class="toc" data-router-ignore data-tb-inpage>H</a>',
+    ),
+  )
+  assert.ok(linked.includes("<a>G</a>") && linked.includes('<a href="#">t</a>'))
+  assert.ok(
+    linked.includes('href="/prescript.js"') && linked.includes('src="/chapters/x.js?a=1&amp;b=2"'),
+  )
+  // A page without version pages of its own: History goes to the grid.
+  const hl = (html) =>
+    historyLinksOrGrid(html, "/community/contributors", (u) => u === "/chapters/c/v/latest")
+  assert.equal(
+    hl(
+      '<a class="tb-history-link" href="../community/contributors/v/latest" data-router-ignore data-book-history="/x" data-path="p">History</a>',
+    ),
+    '<a class="tb-history-link" href="/history" data-router-ignore>History</a>',
+  )
+  assert.equal(
+    hl('<a href="../chapters/c/v/latest">x</a>'),
+    '<a href="../chapters/c/v/latest">x</a>',
+  )
+  // A link in an old version to a page since removed: its text, unlinked, and a note.
+  assert.equal(
+    unlinkRemoved(
+      '<a class="internal" href="/x">nav</a><!--tb-vtext--><a class="internal alias" href="/gone#a">Old <em>page</em></a> <a class="internal" href="/here">ok</a><!--/tb-vtext-->',
+      (p) => p === "/here",
+    ),
+    '<a class="internal" href="/x">nav</a><!--tb-vtext--><span class="tb-v-gone">Old <em>page</em></span> <span class="tb-v-gone-note">(page since removed)</span> <a class="internal" href="/here">ok</a><!--/tb-vtext-->',
+  )
+  // A removed heading keeps its id while the newer text has none like it.
+  const gone = renderedDiff(
+    '<h2 id="a">A</h2><h2 id="b">B old words here</h2>',
+    '<h2 id="a">A</h2>',
+  ).html
+  assert.ok(gone.includes('<div class="tb-v-del"><h2 id="b">'))
   const latest = versionPageHtml(
     rendered,
     { ...view, heads: [{ ...view.heads[0], html: "x", changes: 1 }, h] },

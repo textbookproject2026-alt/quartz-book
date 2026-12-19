@@ -198,19 +198,17 @@ test("the shared config: the home link is first in the left sidebar, on every pa
   assert.ok(left.some((p) => p.source === "github:quartz-community/explorer"))
   for (const p of left)
     assert.ok(p.layout.priority > home.layout.priority, JSON.stringify(p.source))
-  // No page type drops it. The 404 keeps it and nothing else of the left
-  // sidebar, in the default frame (Quartz's "minimal" frame has no sidebar).
+  // No page type drops it. The 404 is in the book frame like every page: header,
+  // search and contents, footer; no title block or reader mode.
   const byType = shared.layout.byPageType
   for (const [type, o] of Object.entries(byType)) {
     assert.ok(!o.exclude?.includes("home-link"), type)
     assert.equal(o.positions?.left, undefined, type)
   }
-  assert.equal(byType["404"].template, "default")
-  const leftNames = left.map((p) => p.source.replace("github:quartz-community/", ""))
-  const disabledLeft = shared.plugins
-    .filter((p) => !p.enabled && p.layout?.position === "left")
-    .map((p) => p.source.replace("github:quartz-community/", ""))
-  assert.deepEqual([...byType["404"].exclude].sort(), [...leftNames, ...disabledLeft].sort())
+  assert.equal(byType["404"].template, "book")
+  assert.ok(
+    !byType["404"].exclude.includes("explorer") && !byType["404"].exclude.includes("search"),
+  )
 })
 
 test("the registry digest: stable across key order, sensitive to this book and the endpoint only", () => {
@@ -1142,4 +1140,28 @@ test("a test book (sandbox: true) is built like any book but never counted or in
   )
   // A page without the centre column (none today) still gets the meta.
   assert.ok(testBookHtml("<head></head><body></body>").includes(TEST_BOOK_META))
+})
+
+test("the 404 page says the page isn't in the book, and where to look", async () => {
+  const { notFoundText } = await import("../builder/lib.mjs")
+  assert.equal(
+    notFoundText(
+      '<article class="popover-hint"><h1>404</h1><p>Either this page is private or doesn\'t exist.</p><a href="/">Return to Homepage</a><script>',
+    ),
+    '<article class="popover-hint"><h1>Page not found</h1><p>This page isn’t in the book. It may have moved: search, or go to the <a href="/">contents</a>.</p><script>',
+  )
+})
+
+test("keepBlockIds: an id after a link, URL, code or emphasis gets a zero-width space; plain text and code fences don't", async () => {
+  const { keepBlockIds } = await import("../builder/lib.mjs")
+  const z = "\u200b"
+  assert.equal(
+    keepBlockIds("Roy. https://doi.org/10.1/x ^ref-roy"),
+    `Roy. https://doi.org/10.1/x ${z}^ref-roy`,
+  )
+  assert.equal(keepBlockIds("See [x](y) ^a"), `See [x](y) ${z}^a`)
+  assert.equal(keepBlockIds("*Em* ^e"), `*Em* ${z}^e`)
+  assert.equal(keepBlockIds("Archer. Press. ^ref-a"), "Archer. Press. ^ref-a")
+  assert.equal(keepBlockIds("```\n[x](y) ^no\n```"), "```\n[x](y) ^no\n```")
+  assert.equal(keepBlockIds(keepBlockIds("[x](y) ^a")), `[x](y) ${z}^a`, "once only")
 })
