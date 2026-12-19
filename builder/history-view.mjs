@@ -495,8 +495,17 @@ const textOf = (html) =>
     .trim()
 /** Blocks whose words are compared word by word: running text. Anything else changed is shown whole, removed then added. */
 const WORDY = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "#text"])
-/** A removed block keeps no id or paragraph number of its own (they are the newer text's). */
-const dropIds = (html) => html.replace(/\s(?:data-pnum|id)="[^"]*"/g, "")
+/** Every id in some HTML. */
+const idsOf = (html) => new Set([...html.matchAll(/\sid="([^"]*)"/g)].map((m) => m[1]))
+/**
+ * A removed block keeps no paragraph number of its own (they are the newer text's), and
+ * keeps an id only while the newer text has none like it, so links to a removed heading
+ * or footnote still land on it.
+ */
+const dropIds = (html, taken) =>
+  html
+    .replace(/\sdata-pnum="[^"]*"/g, "")
+    .replace(/\sid="([^"]*)"/g, (m, id) => (taken.has(id) ? "" : m))
 
 /** An edited paragraph: the newer HTML, words removed since the older struck in <del>, added ones in <ins>. */
 const wordDiff = (was, now) => {
@@ -557,6 +566,7 @@ export function renderedDiff(before, after) {
   }
   const A = htmlBlocks(before)
   const B = htmlBlocks(after)
+  const taken = idsOf(after)
   const ops = editOps(
     A.map((b) => sameKey(b.html)),
     B.map((b) => sameKey(b.html)),
@@ -637,7 +647,7 @@ export function renderedDiff(before, after) {
         (it.t === "+"
           ? `<div class="tb-v-add">${it.now.html}</div>`
           : it.t === "-"
-            ? `<div class="tb-v-del">${dropIds(it.was.html)}</div>`
+            ? `<div class="tb-v-del">${dropIds(it.was.html, taken)}</div>`
             : `<div class="tb-v-mod">${wordDiff(it.was.html, it.now.html)}</div>`),
     )
   }
@@ -658,4 +668,24 @@ export const firstChangedPara = (before, after) => {
   for (const it of paraDiff(before ?? "", after))
     if (it.t !== "=" && (it.now ?? it.was).n) return (it.now ?? it.was).n
   return 0
+}
+
+/**
+ * In-page links (`#…`) on a version or compare page: under <base> they would name the page
+ * as it is today, so each names this address in full; one whose target isn't on the page
+ * (a heading or footnote since renamed) loses its link and keeps its text. `href="#"` (a
+ * script's template) is left alone.
+ */
+export function inPageLinks(html, self) {
+  const ids = new Set([...html.matchAll(/\s(?:id|name)="([^"]*)"/g)].map((m) => m[1]))
+  const at = escHtml(self.replace(/#.*/, ""))
+  return html.replace(/<a\b([^>]*?)\shref="#([^"]+)"([^>]*)>/g, (m, pre, id, post) => {
+    let want = id
+    try {
+      want = decodeURIComponent(id)
+    } catch {}
+    if (!ids.has(want) && !ids.has(id)) return `<a${pre}${post}>`
+    const ignore = /data-router-ignore/.test(pre + post) ? "" : " data-router-ignore"
+    return `<a${pre} href="${at}#${id}"${post}${ignore} data-tb-inpage>`
+  })
 }

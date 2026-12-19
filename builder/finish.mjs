@@ -9,7 +9,9 @@ import {
   COMPARE_ROUTES,
   compareWorker,
   gridShade,
+  historyLinksOrGrid,
   pageTimeline,
+  unlinkRemoved,
   versionArticleFile,
   versionBase,
   versionFile,
@@ -23,6 +25,7 @@ import {
   HOW_TO_COMMENT,
   HISTORY_PAGE,
   HISTORY_PATH,
+  notFoundText,
   slugUrl,
   MARKER_PATH,
   buildCatalog,
@@ -251,6 +254,16 @@ const releases = (historyData.releases ?? []).map((r) => ({
 }))
 let versionPages = 0
 const renderings = []
+// Is a page (an address) in the book today?
+const inBook = (url) => {
+  const p = decodeURIComponent(url).replace(/^\/+|\/+$/g, "")
+  return (
+    !p ||
+    existsSync(join(outDir, `${p}.html`)) ||
+    existsSync(join(outDir, p, "index.html")) ||
+    existsSync(join(outDir, p))
+  )
+}
 for (const view of views) {
   const path = finalPath.get(view.source) ?? view.path
   const slug = slugOfRel.get(view.source)
@@ -276,12 +289,12 @@ for (const view of views) {
     const tl = pageTimeline(vv, i, { shade, releases, now: facts.historyToday })
     const html = versionPageHtml(rendered[i], vv, i, undefined, tl)
     if (!html) return
-    write(decodeURIComponent(versionFile(path, h.id)), html)
+    write(decodeURIComponent(versionFile(path, h.id)), unlinkRemoved(html, inBook))
     // The newest also at <page>/v/latest (⋯ → History), its links its own address.
     if (i === 0)
       write(
         decodeURIComponent(versionFile(path, "latest")),
-        versionPageHtml(rendered[i], vv, i, versionUrl(path, "latest"), tl),
+        unlinkRemoved(versionPageHtml(rendered[i], vv, i, versionUrl(path, "latest"), tl), inBook),
       )
     versionPages++
   })
@@ -290,6 +303,22 @@ for (const view of views) {
 for (const file of renderings) rmSync(file)
 for (const file of walkFiles(outDir))
   if (/\.tbv-\d{4}-\d{2}-\d{2}(?:-\d+)?(?:\.html|\.(?:png|webp|jpe?g))$/.test(file)) rmSync(file)
+// A page with no version pages of its own (one the builder generates): History is the grid.
+for (const file of walkFiles(outDir)) {
+  const r = rel(file)
+  if (!r.endsWith(".html") || /(^|\/)v\/[^/]+\.html$/.test(r)) continue
+  const html = readFileSync(file, "utf8")
+  if (!html.includes("/v/latest")) continue
+  const pageUrl = "/" + r.replace(/\.html$/, "").replace(/(^|\/)index$/, "$1")
+  const out = historyLinksOrGrid(html, pageUrl, (u) =>
+    existsSync(join(outDir, `${decodeURIComponent(u).slice(1)}.html`)),
+  )
+  if (out !== html) writeFileSync(file, out)
+}
+// The 404 page in the book's words: nothing is private, and it says where to look.
+const notFoundFile = join(outDir, "404.html")
+if (existsSync(notFoundFile))
+  writeFileSync(notFoundFile, notFoundText(readFileSync(notFoundFile, "utf8")))
 const gridFile = join(outDir, "history.html")
 if (existsSync(gridFile)) {
   let grid = readFileSync(gridFile, "utf8")

@@ -3240,3 +3240,11 @@ export function tableLayout(html) {
   )
   return out
 }
+
+/** The book's 404 page text, in place of Quartz's ("Either this page is private…"). */
+export const notFoundText = (html) =>
+  html.replace(
+    /(<article\b[^>]*>)\s*<h1>404<\/h1>\s*<p>[^<]*<\/p>\s*<a href="([^"]*)">[^<]*<\/a>/,
+    (m, open, home) =>
+      `${open}<h1>Page not found</h1><p>This page isn’t in the book. It may have moved: search, or go to the <a href="${home}">contents</a>.</p>`,
+  )

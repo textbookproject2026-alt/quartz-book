@@ -384,20 +384,15 @@ layout:
       gap: 0.5rem
   byPageType:
     "404":
-      # Builder: the default frame, not Quartz's sidebar-less "minimal", so the
-      # 404 has the home link too, and nothing else of the left sidebar.
-      # `positions` can only empty a position, so the rest of it is excluded by
-      # name.
-      template: default
+      # Builder: the "book" frame, like every page: the book's header (search and
+      # the contents with it) and footer. finish.mjs words the text.
+      template: book
       exclude:
-        - page-title
-        - search
         - reader-mode
-        - darkmode
-        - spacer
-        - explorer
+        - article-title
+        - content-meta
+        - note-properties
       positions:
-        beforeBody: []
         right: []
     # Builder: the "book" frame (quartz-edition-extras' edit-on-github) draws the
     # page header in the grid's header row, so it sticks against the whole page.
