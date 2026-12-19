@@ -18,9 +18,12 @@
  * note on /history (shown by :target) linking where they lead now, and the page script
  * follows it at once.
  */
-import { escHtml, pageKey, renderVersion } from "./history-view.mjs"
+import { dayLabel, escHtml, pageKey, timelineSvg } from "./history-view.mjs"
+
+export { dayLabel, timelineSvg }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+const R = [0, 3.5, 5, 6.5]
 const LONG_MONTHS = [
   "January",
   "February",
@@ -36,12 +39,6 @@ const LONG_MONTHS = [
   "December",
 ]
 
-/** "30 Nov 2026". */
-export const dayLabel = (day) => {
-  const [y, m, d] = String(day).split("-").map(Number)
-  return y && m && d ? `${d} ${MONTHS[m - 1]} ${y}` : String(day)
-}
-
 /** Where a page's versions live: "/chapters/chapter-03" -> "/chapters/chapter-03"; "/" -> "/index"; "/a/" -> "/a/index". */
 export const versionBase = (path) =>
   path === "/" ? "/index" : String(path).endsWith("/") ? `${path}index` : String(path)
@@ -52,9 +49,9 @@ export const versionUrl = (path, id) => `${versionBase(path)}/v/${id}`
 /** The output file a version's page is written to. */
 export const versionFile = (path, id) => `${versionBase(path).slice(1)}/v/${id}.html`
 
-/** The static text of a version, which /compare reads. */
-export const versionTextFile = (source, id) =>
-  `.well-known/history-text/${pageKey(source)}/${id}.md`
+/** A version's rendered article (Quartz's, before any marks), which /compare reads. */
+export const versionArticleFile = (source, id) =>
+  `.well-known/history-html/${pageKey(source)}/${id}.html`
 
 /** A page's versions that stand for a day each (the day's last publish), newest first. */
 export const headsOf = (page) => page.versions.filter((v) => !v.folded)
@@ -85,8 +82,9 @@ const peopleOfDay = (page, head) => {
 
 /**
  * Each page's version pages, from history.json's pages and their texts (`textOf(source,
- * sha)`): [{ path, source, key, title, heads: [{ id, date, html, changes, who, when }] }],
- * heads newest first. A version is drawn against the day before it; the first whole.
+ * sha)`): [{ path, source, key, title, heads: [{ id, date, words, text, who, when }] }],
+ * heads newest first. Quartz renders each version's text (versionSource), and finish.mjs
+ * marks what changed on that rendering (history-view.mjs renderedDiff).
  */
 export function historyViews(history, textOf) {
   return history.pages
@@ -99,20 +97,14 @@ export function historyViews(history, textOf) {
         key: pageKey(p.source),
         title: p.title,
         heads: heads.map((h, i) => {
-          const older = heads[i + 1]
-          const text = textOf(p.source, h.sha) ?? ""
-          const { html, changes } = renderVersion(
-            older ? (textOf(p.source, older.sha) ?? "") : null,
-            text,
-          )
+          const d = h.day ?? h
           return {
             id: h.id,
             date: h.date,
-            text,
-            html,
-            changes,
+            words: (d.added ?? 0) + (d.removed ?? 0),
+            text: textOf(p.source, h.sha) ?? "",
             who: peopleOfDay(p, h),
-            when: !older
+            when: !heads[i + 1]
               ? `First published, ${dayLabel(h.date)}`
               : i === 0
                 ? `Current version · last changed ${dayLabel(h.date)}`
@@ -123,8 +115,80 @@ export function historyViews(history, textOf) {
     })
 }
 
+/** The markdown file a version is rendered from: beside its page, so its links resolve as the page's ("chapters/c.tbv-2026-03-01.md"). */
+export const versionSourceFile = (source, id) => source.replace(/\.md$/i, `.tbv-${id}.md`)
+
+/**
+ * A version's text as Quartz renders it: its own front matter, unlisted (so no listing,
+ * search, backlink, feed or sitemap ever shows it) and with no social image of its own;
+ * no aliases, tags or permalink that would make other pages. `yaml` is the YAML library.
+ */
+export function versionSource(text, { yaml, id, page, title = "" }) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
+  let fm = {}
+  try {
+    fm = (m && yaml.parse(m[1])) || {}
+  } catch {
+    fm = {}
+  }
+  for (const k of ["aliases", "alias", "tags", "tag", "permalink", "draft", "publish", "unlisted"])
+    delete fm[k]
+  // No title of its own: the page's (else Quartz would name the file).
+  if (!fm.title && title) fm.title = title
+  fm = {
+    ...fm,
+    unlisted: true,
+    socialImage: "static/og-image.png",
+    tbVersionOf: page,
+    tbVersion: id,
+  }
+  return `---\n${yaml.stringify(fm)}---\n${m ? text.slice(m[0].length) : text}`
+}
+
+/**
+ * Three shades of change by the book's own spread (the grid's squares, the timelines'
+ * dots): a value's place among `values`, in thirds. -> (value) => 1 | 2 | 3
+ */
+export const shadeScale = (values) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  return (w) => {
+    if (sorted.length < 2) return 2
+    const below = sorted.filter((x) => x < w).length
+    const upTo = sorted.filter((x) => x <= w).length
+    const at = (below + upTo) / 2 / sorted.length
+    return at < 1 / 3 ? 1 : at < 2 / 3 ? 2 : 3
+  }
+}
+
+/** The grid's scale: how much each page changed in each month it changed. */
+export const gridShade = (history) =>
+  shadeScale(
+    history.pages.flatMap((p) => {
+      const by = new Map()
+      for (const v of p.versions)
+        by.set(v.date.slice(0, 7), (by.get(v.date.slice(0, 7)) ?? 0) + v.added + v.removed)
+      return [...by.values()]
+    }),
+  )
+
+/** A page's timeline block for its history bar: the static SVG and, for the script, its data. */
+export function pageTimeline(view, i, { shade, releases = [], now = "", from = "", to = "" }) {
+  const dots = view.heads
+    .map((h) => ({
+      id: h.id,
+      date: h.date,
+      shade: shade(h.words),
+      href: versionUrl(view.path, h.id),
+    }))
+    .reverse()
+  const start = dots[0].date
+  const end = [now, dots.at(-1).date].filter(Boolean).sort().at(-1)
+  const data = { start, end, releases, current: view.heads[i].id, dots }
+  return `<div class="tb-tl" data-tl="${escHtml(JSON.stringify(data))}">${timelineSvg({ ...data, from, to })}</div>`
+}
+
 /** The history bar of a version's page. `self` is the address the page is at. */
-export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].id)) {
+export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].id), tl = "") {
   const h = view.heads[i]
   const older = view.heads[i + 1]
   const newer = view.heads[i - 1]
@@ -142,8 +206,9 @@ export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].i
   return [
     `<div class="tb-vbar" id="tb-vbar" role="navigation" aria-label="Page history">`,
     `<div class="tb-vbar-row">${step(older, "Older version", "‹", "prev")}`,
-    `<p class="tb-vbar-when"><!--tb-vwhen--><strong>${escHtml(h.when)}</strong><!--/tb-vwhen-->${h.who.length ? `<span class="tb-vbar-who">Changed by ${escHtml(andJoin(h.who))}</span>` : ""}</p>`,
+    `<div class="tb-vbar-mid"><p class="tb-vbar-when"><!--tb-vwhen--><strong>${escHtml(h.when)}</strong><!--/tb-vwhen--></p><!--tb-tl-->${tl}<!--/tb-tl--></div>`,
     `${step(newer, "Newer version", "›", "next")}</div>`,
+    h.who.length ? `<p class="tb-vbar-who">Changed by ${escHtml(andJoin(h.who))}</p>` : "",
     `<div class="tb-vbar-acts">`,
     h.changes
       ? `<a class="tb-vbar-next" href="${self}#chg-1" data-router-ignore>Next change ↓</a>`
@@ -158,15 +223,16 @@ export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].i
 }
 
 /**
- * A version's page: the page's own built HTML (`template`) with its article's content
- * replaced by the version's text, under the history bar. <base> keeps the template's
- * relative links resolving as on the page itself; the page is noindex, and history
- * mode (html.tb-history-mode) hides what would edit or comment on today's text.
+ * A version's page: Quartz's rendering of the version (`rendered`, its markdown beside the
+ * page, versionSourceFile) under the history bar, its article's content the version with
+ * what changed marked (`h.html`). Every mention of the rendering's own address is the
+ * page's; <base> keeps relative links resolving as on the page itself; links stay live, to
+ * the page as it is today. noindex; history mode (html.tb-history-mode) hides what would
+ * edit or comment on today's text.
  */
-export function versionPageHtml(template, view, i, self) {
+export function versionPageHtml(rendered, view, i, self, tl = "") {
   const h = view.heads[i]
-  let html = template
-  html = html.replace(/<head>/, `<head><base href="${escHtml(view.path)}">`)
+  let html = rendered.replace(/<head>/, `<head><base href="${escHtml(view.path)}">`)
   html = html.replace(/<html([^>]*)>/, (m, attrs) =>
     /class="/.test(attrs)
       ? `<html${attrs.replace(/class="/, 'class="tb-old-version tb-history-mode ')}>`
@@ -184,7 +250,7 @@ export function versionPageHtml(template, view, i, self) {
   if (a < 0 || close < 0) return null
   return (
     html.slice(0, a) +
-    versionBar(view, i, self) +
+    versionBar(view, i, self, tl) +
     html.slice(a, open) +
     `<div class="tb-vtext"><!--tb-vtext-->${h.html}<!--/tb-vtext--></div>` +
     html.slice(close)
@@ -286,21 +352,8 @@ export function historyGridMarkdown(history, { repo, order = [], concepts = new 
     const head = headsOf(p).find((h) => h.date.slice(0, 7) === month) ?? headOf(p, vs[0].id)
     return { words, head }
   }
-  const all = pages.flatMap((p) =>
-    months
-      .map((m) => cell(p, m))
-      .filter(Boolean)
-      .map((c) => c.words),
-  )
-  const sortedWords = [...all].sort((a, b) => a - b)
   // Three shades by the book's own spread: a cell's place among the book's changed months.
-  const shade = (w) => {
-    if (sortedWords.length < 2) return 2
-    const below = sortedWords.filter((x) => x < w).length
-    const upTo = sortedWords.filter((x) => x <= w).length
-    const at = (below + upTo) / 2 / sortedWords.length
-    return at < 1 / 3 ? 1 : at < 2 / 3 ? 2 : 3
-  }
+  const shade = gridShade(history)
   const releaseAt = new Map(history.releases.map((r) => [r.date.slice(0, 7), r]))
   const monthName = (m) => `${LONG_MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`
 
@@ -312,6 +365,77 @@ export function historyGridMarkdown(history, { repo, order = [], concepts = new 
       return `<th scope="col" class="tb-hg-m${r ? " tb-hg-rel" : ""}"${r ? ` title="${escHtml(r.tag)}"` : ""}>${r ? `<span class="tb-hg-reltag">${escHtml(r.tag.replace(/^v/, ""))} edition</span>` : ""}${yr}<span class="tb-hg-mon">${MONTHS[Number(m.slice(5)) - 1]}</span></th>`
     })
     .join("")}</tr>`
+  // The book's timeline: a dot per day anything was published (days closer than 10 units
+  // in one dot), sized by the day's change, over the grid's own month columns. A dot links
+  // to ?day=<day>#d-<day>: its note (what was published, each page at that version) and its
+  // pages' squares are shown by :target with no script, and by the page script with one.
+  // A month column: 2.75rem and 3px either side (the squares' cells); the SVG scales to its cell, so it lines up at any text size.
+  const COL = 50
+  const byDay = new Map()
+  for (const p of pages)
+    for (const v of p.versions) {
+      const d = byDay.get(v.date) ?? { words: 0, pages: new Map() }
+      d.words += v.added + v.removed
+      const h = headOf(p, v.id)
+      if (h) d.pages.set(p.source, { title: p.title, href: versionUrl(p.path, h.id) })
+      byDay.set(v.date, d)
+    }
+  const dayShade = shadeScale([...byDay.values()].map((d) => d.words))
+  const dx = (day) => {
+    const col = months.indexOf(day.slice(0, 7))
+    const [y, mo, dd] = day.split("-").map(Number)
+    const dim = new Date(Date.UTC(y, mo, 0)).getUTCDate()
+    return (col + (dd - 0.5) / dim) * COL
+  }
+  const dayGroups = []
+  for (const day of [...byDay.keys()].sort()) {
+    const g = dayGroups.at(-1)
+    if (g && g[0].slice(0, 7) === day.slice(0, 7) && dx(day) - dx(g[0]) < 10) g.push(day)
+    else dayGroups.push([day])
+  }
+  const W = months.length * COL
+  const dayList = (g) => {
+    const ds = g.map((d) => Number(d.slice(8, 10)))
+    const tail = `${MONTHS[Number(g.at(-1).slice(5, 7)) - 1]} ${g.at(-1).slice(0, 4)}`
+    return g.length === 1
+      ? dayLabel(g[0])
+      : `${ds.slice(0, -1).join(", ")} and ${ds.at(-1)} ${tail}`
+  }
+  const dayNotes = []
+  const dayCss = []
+  const tl = [
+    `<svg class="tb-btl-svg" viewBox="0 0 ${W} 40" width="${W}" height="40" role="group" aria-label="Days published" xmlns="http://www.w3.org/2000/svg"><line class="tb-tl-line" x1="0" x2="${W}" y1="22" y2="22"/>`,
+  ]
+  months.forEach((m, i) =>
+    tl.push(`<line class="tb-tl-tick" x1="${i * COL}" x2="${i * COL}" y1="19" y2="25"/>`),
+  )
+  for (const r of history.releases) {
+    const rx = dx(r.date)
+    if (!(rx >= 0)) continue
+    tl.push(
+      `<line class="tb-tl-rel" x1="${rx.toFixed(1)}" x2="${rx.toFixed(1)}" y1="10" y2="22"/><text class="tb-tl-reltag" x="${rx.toFixed(1)}" y="9">${escHtml(r.tag.replace(/^v/, ""))}</text>`,
+    )
+  }
+  for (const g of dayGroups) {
+    const key = g[0]
+    const words = g.reduce((a, d) => a + byDay.get(d).words, 0)
+    const cx = (g.reduce((a, d) => a + dx(d), 0) / g.length).toFixed(1)
+    const named = new Map()
+    for (const d of g) for (const [src, pg] of byDay.get(d).pages) named.set(src, pg)
+    const label = `Published ${dayList(g)}: ${[...named.values()].map((x) => x.title).join(", ")}`
+    tl.push(
+      `<a class="tb-btl-dot" data-tb-href="?day=${key}#d-${key}" data-day="${key}" data-router-ignore aria-label="${escHtml(label)}"><title>${escHtml(label)}</title><circle class="tb-tl-hit" cx="${cx}" cy="22" r="11"/><circle class="tb-tl-s${dayShade(words)}" cx="${cx}" cy="22" r="${g.length > 1 ? 7 : R[dayShade(words)]}"/>${g.length > 1 ? `<text class="tb-tl-count" x="${cx}" y="25.5">${g.length}</text>` : ""}</a>`,
+    )
+    dayNotes.push(
+      `<p class="tb-hg-day" id="d-${key}" data-days="${g.join(" ")}">Published ${escHtml(dayList(g))}: ${[...named.values()].map((x) => `<a href="${escHtml(x.href)}" data-router-ignore>${escHtml(x.title)}</a>`).join(", ")}</p>`,
+    )
+    dayCss.push(
+      `.tb-hg:not(.tb-hg-js):has(#d-${key}:target) :is(${g.map((d) => `td[data-days~="${d}"]`).join(",")})>a{outline:3px solid var(--tb-ink,var(--dark));outline-offset:-1px}`,
+    )
+  }
+  tl.push("</svg>")
+  const tlRow = `<tr class="tb-hg-tlrow"><th class="tb-hg-corner" scope="row"><span class="tb-sr">Days published</span></th><td class="tb-btl" colspan="${months.length}">${tl.join("")}</td></tr>`
+
   const row = (p, cls = "") =>
     `<tr class="tb-hg-row${cls}" data-key="${pageKey(p.source)}"><th scope="row"><a class="tb-hg-name" href="${versionUrl(p.path, "latest")}" data-router-ignore>${escHtml(p.title)}</a></th>${months
       .map((m) => {
@@ -319,7 +443,10 @@ export function historyGridMarkdown(history, { repo, order = [], concepts = new 
         const rel = releaseAt.has(m) ? " tb-hg-rel" : ""
         if (!c) return `<td class="tb-hg-c${rel}"></td>`
         const label = `${p.title}, ${monthName(m)}: read it as it was on ${dayLabel(c.head.date)}`
-        return `<td class="tb-hg-c tb-hg-s${shade(c.words)}${rel}"><a href="${versionUrl(p.path, c.head.id)}" aria-label="${escHtml(label)}" title="${escHtml(label)}" data-router-ignore></a></td>`
+        const days = [
+          ...new Set(p.versions.filter((v) => v.date.slice(0, 7) === m).map((v) => v.date)),
+        ].join(" ")
+        return `<td class="tb-hg-c tb-hg-s${shade(c.words)}${rel}" data-days="${days}"><a href="${versionUrl(p.path, c.head.id)}" aria-label="${escHtml(label)}" title="${escHtml(label)}" data-router-ignore></a></td>`
       })
       .join("")}</tr>`
   const conceptRow = conceptPages.length
@@ -342,8 +469,9 @@ export function historyGridMarkdown(history, { repo, order = [], concepts = new 
     `<p class="tb-hg-help">Tap a square to read that page as it was then.</p>`,
     `<p class="tb-hg-key" aria-hidden="true">Small <span class="tb-hg-k tb-hg-s1"></span><span class="tb-hg-k tb-hg-s2"></span><span class="tb-hg-k tb-hg-s3"></span> Large change</p>`,
     `<div class="tb-hg-gonotes">${notes.join("")}</div>`,
+    `<div class="tb-hg-days" aria-live="polite">${dayNotes.join("")}</div><style>${dayCss.join("")}</style>`,
     conceptPages.length ? `<input type="checkbox" id="tb-hg-concepts" class="tb-hg-toggle">` : "",
-    `<div class="tb-hg-scroll" tabindex="0" role="region" aria-label="Pages by month, newest month on the right"><div class="tb-hg-inner"><table class="tb-hg-grid"><thead>${head}</thead><tbody>${plain.map((p) => row(p)).join("")}${conceptRow}</tbody></table></div></div>`,
+    `<div class="tb-hg-scroll" tabindex="0" role="region" aria-label="Pages by month, newest month on the right"><div class="tb-hg-inner"><table class="tb-hg-grid"><thead>${head}${tlRow}</thead><tbody>${plain.map((p) => row(p)).join("")}${conceptRow}</tbody></table></div></div>`,
     `</div>`,
   ].join("")
   return gridPage(body, "")
@@ -362,21 +490,30 @@ const gridPage = (body) =>
     "",
   ].join("\n")
 
-/** The book's Pages Function: /compare/<page>?from=<id>&to=<id>, everything else the static site. */
-export const COMPARE_WORKER = `// Written by quartz-book (builder/history-pages.mjs). The book's Pages Function, for
-// /compare/<page>?from=<id>&to=<id> only (_routes.json): the page as it was at \`to\`
-// with what changed since \`from\` in the text, drawn by history-view.mjs (the same
-// code the builder drew each version's page with). Everything it reads is the
-// site's own static files.
-import { escHtml, pageKey, renderVersion } from "./history-view.mjs"
+/**
+ * The book's Pages Function: /compare/<page>?from=<id>&to=<id>, everything else the static
+ * site. `build` names this deploy: a comparison is cached at the edge under it (versions
+ * never change, but a new build may draw them differently).
+ */
+export const compareWorker = (
+  build,
+) => `// Written by quartz-book (builder/history-pages.mjs). The book's Pages Function, for
+// /compare/<page>?from=<id>&to=<id> only (_routes.json): the page as it was at \`to\`, with
+// what changed since \`from\` marked on Quartz's rendering of both (history-view.mjs, the
+// code the builder marks each version's page with), both marked on the timeline. Each
+// comparison is cached at the edge for this deploy, and in the browser: versions never change.
+import { escHtml, pageKey, renderedDiff, timelineSvg } from "./history-view.mjs"
 
+const BUILD = ${JSON.stringify(build)}
 const ID = /^\\d{4}-\\d{2}-\\d{2}(?:-\\d+)?$/
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+const R = [0, 3.5, 5, 6.5]
 const day = (d) => { const [y, m, n] = d.split("-").map(Number); return \`\${n} \${MONTHS[m - 1]} \${y}\` }
 const base = (path) => (path === "/" ? "/index" : path.endsWith("/") ? \`\${path}index\` : path)
+const YEAR = "public, max-age=31536000, immutable"
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const m = /^\\/compare(\\/.+)$/.exec(url.pathname)
     if (!m) return env.ASSETS.fetch(request)
@@ -390,31 +527,53 @@ export default {
         headers: { "content-type": "text/html; charset=utf-8" },
       })
     if (!ID.test(from) || !ID.test(to)) return notFound("Pick two dates to compare.")
+    // The edge cache, by this deploy and the two ids (the only parts of the address that matter).
+    const cache = typeof caches === "undefined" ? null : caches.default
+    const key = new Request(\`\${url.origin}/compare\${want}?from=\${from}&to=\${to}&b=\${BUILD}\`)
+    const hit = cache && (await cache.match(key))
+    if (hit) {
+      const r = new Response(hit.body, hit)
+      r.headers.set("x-tb-cache", "hit")
+      return r
+    }
     const history = await (await asset("/.well-known/history.json")).json().catch(() => null)
     const page = history?.pages?.find((p) => base(p.path) === want)
     const ids = new Set((page?.versions ?? []).filter((v) => !v.folded).map((v) => v.id))
     if (!page || !ids.has(from) || !ids.has(to)) return notFound("That page or date isn't in the book's history.")
-    const text = async (id) => {
-      const r = await asset(\`/.well-known/history-text/\${pageKey(page.source)}/\${id}.md\`)
+    const article = async (id) => {
+      const r = await asset(\`/.well-known/history-html/\${pageKey(page.source)}/\${id}.html\`)
       return r.ok ? r.text() : null
     }
-    const [a, b, template] = await Promise.all([text(from), text(to), asset(\`\${want}/v/\${to}\`).then((r) => (r.ok ? r.text() : null))])
+    const [a, b, template] = await Promise.all([article(from), article(to), asset(\`\${want}/v/\${to}\`).then((r) => (r.ok ? r.text() : null))])
     if (a === null || b === null || !template) return notFound("That version couldn't be read.")
     const [older, newer] = from < to ? [a, b] : [b, a]
     const [d1, d2] = from < to ? [from, to] : [to, from]
-    const { html } = renderVersion(older, newer)
-    const out = template
+    const { html } = renderedDiff(older, newer)
+    const self = url.pathname + url.search
+    let out = template
       .replace(/<!--tb-vtext-->[\\s\\S]*?<!--\\/tb-vtext-->/, \`<!--tb-vtext-->\${html}<!--/tb-vtext-->\`)
       .replace(/<!--tb-vwhen-->[\\s\\S]*?<!--\\/tb-vwhen-->/, \`<!--tb-vwhen--><strong>Changes from \${day(d1.slice(0, 10))} to \${day(d2.slice(0, 10))}</strong><!--/tb-vwhen-->\`)
       // The page's <base> is the page itself: in-page links name this address in full.
-      .replace(/href="[^"#]*#chg-1"/, \`href="\${escHtml(url.pathname + url.search)}#chg-1"\`)
-    return new Response(out, {
+      .replace(/href="[^"#]*#chg-1"/, \`href="\${escHtml(self)}#chg-1"\`)
+    // On the timeline: both ends marked, the stretch between them shaded (with no script too).
+    out = out.replace(/<div class="tb-tl" data-tl="([^"]*)">[\\s\\S]*?<\\/svg><\\/div>/, (all, attr) => {
+      try {
+        const data = JSON.parse(attr.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))
+        return \`<div class="tb-tl" data-tl="\${attr}" data-from="\${d1}" data-to="\${d2}">\${timelineSvg({ ...data, current: "", from: d1, to: d2 })}</div>\`
+      } catch {
+        return all
+      }
+    })
+    const res = new Response(out, {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "x-robots-tag": "noindex",
-        "cache-control": "public, max-age=300",
+        "cache-control": YEAR,
+        "x-tb-cache": "miss",
       },
     })
+    if (cache && ctx?.waitUntil) ctx.waitUntil(cache.put(key, res.clone()))
+    return res
   },
 }
 `

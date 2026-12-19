@@ -307,222 +307,307 @@ export function diffSummary(items, { first = false } = {}) {
     : `Edits to ¶ ${ns.slice(0, 3).join(", ")} and ${ns.length - 3} more`
 }
 
-// --- A version as the page reads: inline formatting, ¶ numbers, track changes ---
+// --- The page timeline (history-pages.mjs draws it; the /compare Function redraws it) ---
 
-/** A block's inline Markdown as runs (a word or a space, with its formatting), as the extras' rich-diff reads it. */
-const inlineRuns = (text, base = {}) => {
-  const out = []
-  const s = { ...base }
-  let buf = ""
-  // Words, spaces and punctuation each a run, so "Five." to "Five more." adds one word.
-  const words = (t, st) =>
-    (t.match(/\s+|[\p{L}\p{N}'’]+|[^\s\p{L}\p{N}'’]+/gu) ?? []).map((v) => ({ v, s: { ...st } }))
-  const flush = () => {
-    if (buf) out.push(...words(buf, s))
-    buf = ""
-  }
-  const wordChar = (c) => !!c && /[\p{L}\p{N}]/u.test(c)
-  for (let i = 0; i < text.length; ) {
-    const rest = text.slice(i)
-    let m
-    if (rest[0] === "\\" && rest.length > 1) {
-      buf += rest[1]
-      i += 2
-    } else if ((m = /^`([^`]+)`/.exec(rest))) {
-      flush()
-      out.push(...words(m[1], { ...s, code: true }))
-      i += m[0].length
-    } else if ((m = /^!\[\[([^\]|#]*)[^\]]*\]\]/.exec(rest))) {
-      flush()
-      out.push(...words(`(${m[1].split("/").pop()})`, { ...s, i: true }))
-      i += m[0].length
-    } else if ((m = /^\[\[([^\]|#]*)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/.exec(rest))) {
-      flush()
-      out.push(...words(m[2] ?? m[1].split("/").pop() ?? m[1], { ...s, link: true }))
-      i += m[0].length
-    } else if ((m = /^!\[([^\]]*)\]\([^)]*\)/.exec(rest))) {
-      flush()
-      out.push(...words(`(image${m[1] ? `: ${m[1]}` : ""})`, { ...s, i: true }))
-      i += m[0].length
-    } else if ((m = /^\[\^([^\]]+)\]/.exec(rest))) {
-      flush()
-      out.push({ v: m[1], s: { ...s, sup: true } })
-      i += m[0].length
-    } else if ((m = /^\[([^\]]+)\]\([^)]*\)/.exec(rest))) {
-      flush()
-      out.push(...inlineRuns(m[1], { ...s, link: true }))
-      i += m[0].length
-    } else if ((m = /^<\/?[a-zA-Z][^>]*>/.exec(rest))) {
-      flush()
-      i += m[0].length
-    } else if (rest.startsWith("**") || rest.startsWith("__")) {
-      const mark = rest.slice(0, 2)
-      if (s.b || text.indexOf(mark, i + 2) > i + 2) {
-        flush()
-        s.b = !s.b
-      } else buf += mark
-      i += 2
-    } else if (
-      (rest[0] === "*" || rest[0] === "_") &&
-      !(rest[0] === "_" && wordChar(text[i - 1]) && wordChar(text[i + 1]))
-    ) {
-      if (s.i || text.indexOf(rest[0], i + 1) > i + 1) {
-        flush()
-        s.i = !s.i
-      } else buf += rest[0]
-      i += 1
-    } else {
-      buf += rest[0]
-      i += 1
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+/** "30 Nov 2026". */
+export const dayLabel = (day) => {
+  const [y, m, d] = String(day).split("-").map(Number)
+  return y && m && d ? `${d} ${MONTHS[m - 1]} ${y}` : String(day)
+}
+
+const dayNo = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 864e5
+const R = [0, 3.5, 5, 6.5]
+
+/**
+ * A page's timeline, Wayback-style: a line from its first publish to today, a dot per
+ * version placed by date (sized by how much it changed: `shade`), months labelled under
+ * the line and the year under its first month, releases as labelled ticks, the version
+ * shown a larger filled dot. Dots closer than 12 units are one dot with a count. Every dot
+ * is a link, so it works with no script; history-mode.ts redraws it at the bar's width.
+ * `dots`: [{ id, date, shade, href }] oldest first.
+ */
+export function timelineSvg({
+  dots,
+  start,
+  end,
+  releases = [],
+  current = "",
+  from = "",
+  to = "",
+  width = 320,
+}) {
+  const H = 50
+  const L = 10
+  const y = 20
+  const t0 = dayNo(start)
+  const t1 = Math.max(dayNo(end), t0 + 1)
+  const x = (d) => L + ((dayNo(d) - t0) / (t1 - t0)) * (width - 2 * L)
+  const out = [
+    `<svg class="tb-tl-svg" viewBox="0 0 ${width} ${H}" width="${width}" height="${H}" role="group" aria-label="Versions, ${escHtml(dayLabel(start))} to today" xmlns="http://www.w3.org/2000/svg">`,
+  ]
+  if (from && to) {
+    const [a, b] = [dots.find((d) => d.id === from), dots.find((d) => d.id === to)]
+    if (a && b) {
+      const [x1, x2] = [x(a.date), x(b.date)].sort((p, q) => p - q)
+      out.push(
+        `<rect class="tb-tl-span" x="${x1.toFixed(1)}" y="${y - 6}" width="${Math.max(2, x2 - x1).toFixed(1)}" height="12" rx="6"/>`,
+      )
     }
   }
-  flush()
+  out.push(`<line class="tb-tl-line" x1="${L}" x2="${width - L}" y1="${y}" y2="${y}"/>`)
+  // Months: a tick at each start, the label under its middle as room allows; the year under the first labelled.
+  let lastLabel = -Infinity
+  let yearShown = false
+  for (
+    let [yy, mm] = [+start.slice(0, 4), +start.slice(5, 7)];
+    ;
+    mm === 12 ? (yy++, (mm = 1)) : mm++
+  ) {
+    const first = `${yy}-${String(mm).padStart(2, "0")}-01`
+    if (dayNo(first) > t1) break
+    const next = mm === 12 ? `${yy + 1}-01-01` : `${yy}-${String(mm + 1).padStart(2, "0")}-01`
+    const a = Math.max(L, x(first))
+    const b = Math.min(width - L, x(next))
+    if (dayNo(first) >= t0)
+      out.push(
+        `<line class="tb-tl-tick" x1="${a.toFixed(1)}" x2="${a.toFixed(1)}" y1="${y - 3}" y2="${y + 3}"/>`,
+      )
+    const mid = (a + b) / 2
+    if (b - a > 4 && mid - lastLabel >= 28) {
+      out.push(
+        `<text class="tb-tl-month" x="${mid.toFixed(1)}" y="${y + 15}">${MONTHS[mm - 1]}</text>`,
+      )
+      if (!yearShown || mm === 1)
+        out.push(`<text class="tb-tl-year" x="${mid.toFixed(1)}" y="${y + 27}">${yy}</text>`)
+      yearShown = true
+      lastLabel = mid
+    }
+  }
+  for (const r of releases) {
+    if (dayNo(r.date) < t0 || dayNo(r.date) > t1) continue
+    const rx = x(r.date).toFixed(1)
+    out.push(
+      `<line class="tb-tl-rel" x1="${rx}" x2="${rx}" y1="${y - 10}" y2="${y}"/><text class="tb-tl-reltag" x="${rx}" y="${y - 11}">${escHtml(r.tag.replace(/^v/, ""))}</text>`,
+    )
+  }
+  out.push(
+    `<line class="tb-tl-today" x1="${width - L}" x2="${width - L}" y1="${y - 5}" y2="${y + 5}"/>`,
+  )
+  // Dots, oldest first; ones closer than 12 units are one dot with a count.
+  const groups = []
+  for (const d of dots) {
+    const g = groups.at(-1)
+    if (g && x(d.date) - x(g.at(-1).date) < 12) g.push(d)
+    else groups.push([d])
+  }
+  for (const g of groups) {
+    const cx = (g.reduce((a, d) => a + x(d.date), 0) / g.length).toFixed(1)
+    const cur = g.some((d) => d.id === current)
+    const ends = g.some((d) => d.id === from || d.id === to)
+    if (g.length === 1) {
+      const d = g[0]
+      out.push(
+        `<a class="tb-tl-dot" href="${escHtml(d.href)}" data-id="${d.id}" data-router-ignore aria-label="${escHtml(dayLabel(d.date))}"${cur ? ' aria-current="page"' : ""}><title>${escHtml(dayLabel(d.date))}</title><circle class="tb-tl-hit" cx="${cx}" cy="${y}" r="11"/><circle class="tb-tl-s${d.shade}${cur ? " tb-tl-cur" : ""}${ends ? " tb-tl-end" : ""}" cx="${cx}" cy="${y}" r="${R[d.shade] + (cur ? 2 : 0)}"/></a>`,
+      )
+    } else {
+      const last = g.at(-1)
+      const label = `${g.length} versions, ${dayLabel(g[0].date)} to ${dayLabel(last.date)}`
+      out.push(
+        `<a class="tb-tl-dot tb-tl-group" href="${escHtml((g.find((d) => d.id === current) ?? last).href)}" data-ids="${g.map((d) => d.id).join(" ")}" data-router-ignore aria-label="${escHtml(label)}"${cur ? ' aria-current="page"' : ""}><title>${escHtml(label)}</title><circle class="tb-tl-hit" cx="${cx}" cy="${y}" r="11"/><circle class="tb-tl-s3${cur ? " tb-tl-cur" : ""}${ends ? " tb-tl-end" : ""}" cx="${cx}" cy="${y}" r="8"/><text class="tb-tl-count" x="${cx}" y="${y + 3.5}">${g.length}</text></a>`,
+      )
+    }
+  }
+  out.push("</svg>")
+  return out.join("")
+}
+
+// --- A version as the page reads: Quartz's own rendering, the changes marked on it ---
+
+const VOID = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+])
+
+/**
+ * The top-level blocks of rendered HTML (a page's article): [{ html, tag }], in order.
+ * Text between blocks that isn't blank is a block of its own ("#text"). Quartz's output
+ * is well formed, so tags are counted, not parsed.
+ */
+export function htmlBlocks(html) {
+  const out = []
+  const re = /<!--[\s\S]*?-->|<\/?([a-zA-Z][\w:-]*)\b[^>]*?(\/?)>/g
+  let depth = 0
+  let start = 0
+  let tag = ""
+  let last = 0
+  let m
+  while ((m = re.exec(html))) {
+    if (m[0].startsWith("<!--")) continue
+    const name = m[1].toLowerCase()
+    const closing = m[0][1] === "/"
+    const lone = !closing && (m[2] === "/" || VOID.has(name))
+    if (depth === 0 && !closing) {
+      const text = html.slice(last, m.index)
+      if (text.trim()) out.push({ html: text.trim(), tag: "#text" })
+      if (lone) {
+        out.push({ html: m[0], tag: name })
+        last = re.lastIndex
+        continue
+      }
+      start = m.index
+      tag = name
+    }
+    if (closing) depth = Math.max(0, depth - 1)
+    else if (!lone) depth++
+    if (depth === 0 && closing) {
+      out.push({ html: html.slice(start, re.lastIndex), tag })
+      last = re.lastIndex
+    }
+  }
+  const rest = html.slice(last)
+  if (rest.trim()) out.push({ html: rest.trim(), tag: "#text" })
   return out
 }
 
-/** A run as HTML: its text inside its formatting. */
-const runHtml = ({ v, s }) => {
-  let h = escHtml(v)
-  if (s.code) h = `<code>${h}</code>`
-  if (s.i) h = `<em>${h}</em>`
-  if (s.b) h = `<strong>${h}</strong>`
-  if (s.link) h = `<span class="tb-v-link">${h}</span>`
-  if (s.sup) h = `<sup>${h}</sup>`
-  return h
-}
+/** A block as compared: its paragraph number and ids aside, so a paragraph inserted above doesn't change the ones below. */
+const sameKey = (html) =>
+  html
+    .replace(/\s(?:data-pnum|id)="[^"]*"/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+const textOf = (html) =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&[#\w]+;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+/** Blocks whose words are compared word by word: running text. Anything else changed is shown whole, removed then added. */
+const WORDY = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "#text"])
+/** A removed block keeps no id or paragraph number of its own (they are the newer text's). */
+const dropIds = (html) => html.replace(/\s(?:data-pnum|id)="[^"]*"/g, "")
 
-/** Runs as HTML, each marked as it was ("="), removed ("-") or added ("+"); a run of one mark is one <del>/<ins>. */
-const partsHtml = (parts) => {
+/** An edited paragraph: the newer HTML, words removed since the older struck in <del>, added ones in <ins>. */
+const wordDiff = (was, now) => {
+  const TOKEN = /<[^>]+>|&[#\w]+;|[\p{L}\p{N}'’]+|\s+|[^<\s\p{L}\p{N}'’&]+|&/gu
+  const a = was.match(TOKEN) ?? []
+  const b = now.match(TOKEN) ?? []
+  const key = (t) => (t.startsWith("<") ? sameKey(t) : t)
   let out = ""
   let open = ""
-  for (const { run, t } of parts) {
-    const tag = t === "-" ? "del" : t === "+" ? "ins" : ""
-    if (tag !== open) {
+  const mark = (tag, text) => {
+    if (open !== tag) {
       if (open) out += `</${open}>`
       if (tag) out += `<${tag}>`
       open = tag
     }
-    out += runHtml(run)
+    out += text
   }
-  return open ? `${out}</${open}>` : out
-}
-
-const linesOf = (text) => text.split("\n")
-const stripQuote = (l) => l.replace(/^\s{0,3}>\s?/, "")
-const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/
-
-/** A block's text (one or more lines) as its inline content: joined lines, its leading mark gone. */
-const inlineOf = (b) => {
-  if (b.kind === "heading") return b.text.replace(/^\s{0,3}#{1,6}\s+/, "").replace(/\s*#+\s*$/, "")
-  if (b.kind === "quote") return linesOf(b.text).map(stripQuote).join(" ")
-  if (b.kind === "note") return b.text.replace(/^\[\^[^\]]+\]:\s*/, "")
-  return b.text.replace(/\s*\n\s*/g, " ")
-}
-
-/** The element a block is drawn as, around its inner HTML: <p data-pnum> for a numbered paragraph. */
-const wrap = (b, inner, cls = "") => {
-  const c = cls ? ` class="${cls}"` : ""
-  switch (b.kind) {
-    case "heading": {
-      const level = Math.min(6, /^\s{0,3}(#{1,6})/.exec(b.text)?.[1].length ?? 2)
-      return `<h${level}${c}>${inner}</h${level}>`
-    }
-    case "quote":
-      return `<blockquote${c}><p>${inner}</p></blockquote>`
-    case "note":
-      return `<p${cls ? ` class="tb-v-note ${cls}"` : ' class="tb-v-note"'}><sup>${escHtml(/^\[\^([^\]]+)\]/.exec(b.text)?.[1] ?? "")}</sup> ${inner}</p>`
-    case "p":
-      return b.n ? `<p data-pnum="${b.n}" id="p${b.n}"${c}>${inner}</p>` : `<p${c}>${inner}</p>`
-    default:
-      return `<p${c}>${inner}</p>`
+  for (const op of editOps(a.map(key), b.map(key))) {
+    if (op.t === "=") mark("", b[op.j])
+    else if (op.t === "+") b[op.j].startsWith("<") ? mark("", b[op.j]) : mark("ins", b[op.j])
+    else if (!a[op.i].startsWith("<")) mark("del", a[op.i])
   }
-}
-
-/** A list, a table or another block drawn line by line, every run marked `t`. */
-const linesHtml = (b, t) => {
-  const lines = linesOf(b.text)
-  if (b.kind === "list") {
-    const ordered = /^\s*\d+[.)]/.test(lines[0])
-    const items = lines.map((l) => {
-      const m = LIST_ITEM.exec(l)
-      return `<li>${partsHtml(inlineRuns(m ? m[2] : l.trim()).map((run) => ({ run, t })))}</li>`
-    })
-    return `<${ordered ? "ol" : "ul"}>${items.join("")}</${ordered ? "ol" : "ul"}>`
-  }
-  if (b.kind === "table" || b.kind === "other")
-    return `<pre class="tb-v-pre">${t === "=" ? escHtml(b.text) : `<${t === "-" ? "del" : "ins"}>${escHtml(b.text)}</${t === "-" ? "del" : "ins"}>`}</pre>`
-  return null
-}
-
-/** One block, as it is (t "="), only removed ("-") or only added ("+"). */
-const blockHtml = (b, t) => {
-  const drawn = linesHtml(b, t)
-  if (drawn !== null)
-    return t === "=" ? drawn : `<div class="tb-v-${t === "-" ? "del" : "add"}">${drawn}</div>`
-  const inner = partsHtml(inlineRuns(inlineOf(b)).map((run) => ({ run, t })))
-  if (t === "-") return wrap({ ...b, n: 0 }, inner, "tb-v-del")
-  return wrap(b, inner, t === "+" ? "tb-v-add" : "")
-}
-
-/** An edited block: its new text, the words removed struck and the words added marked, in reading order. */
-const editedHtml = (was, now) => {
-  if (linesHtml(now, "=") !== null || was.kind !== now.kind)
-    return blockHtml(was, "-") + blockHtml(now, "+")
-  const a = inlineRuns(inlineOf(was))
-  const b = inlineRuns(inlineOf(now))
-  const parts = []
-  let i = 0
-  let j = 0
-  for (const op of editOps(
-    a.map((r) => r.v),
-    b.map((r) => r.v),
-  ))
-    parts.push(
-      op.t === "-"
-        ? { run: a[i++], t: "-" }
-        : op.t === "+"
-          ? { run: b[j++], t: "+" }
-          : (i++, { run: b[j++], t: "=" }),
-    )
-  return wrap(now, partsHtml(parts), "tb-v-mod")
+  mark("", "")
+  return out
 }
 
 /** "¶ 4–8 unchanged", or for a stretch with no numbered paragraph its first words. */
 const sameLabel = (blocks) => {
-  const ns = blocks.map((b) => b.n).filter(Boolean)
+  const ns = blocks.map((b) => /\sdata-pnum="(\d+)"/.exec(b.html)?.[1]).filter(Boolean)
   if (ns.length) return ns.length > 1 ? `¶ ${ns[0]}–${ns.at(-1)} unchanged` : `¶ ${ns[0]} unchanged`
-  const first = blockText(blocks[0].text)
+  const first = textOf(blocks[0].html)
   return `Unchanged: ${first.length > 40 ? `${first.slice(0, 39).trimEnd()}…` : first}`
 }
 
 /**
- * A version of a page as its history shows it: the text of `after`, with what changed
- * since `before` in place (removed words struck, added ones marked, removed paragraphs
- * struck where they were), each change anchored #chg-1, #chg-2…; stretches of two or
- * more unchanged blocks with no change beside them folded into a <details> ("¶ 4–8
- * unchanged") that opens on tap, with no script. `before` null: the first version,
- * drawn whole. -> { html, changes }
+ * A version of a page as its history shows it, on Quartz's own rendering of it: the
+ * newer page's article (`after`, HTML), with what changed since `before` marked in
+ * place. Running text is compared word by word, keeping its formatting and links;
+ * anything else that changed (a table, maths, code, a list, a callout) is shown whole,
+ * the old struck in red and then the new in green. Each change is anchored #chg-1,
+ * #chg-2…; stretches of two or more unchanged blocks with no change beside them fold
+ * into a <details> ("¶ 4–8 unchanged") that opens on tap, with no script. `before`
+ * null: the first version, as it was. -> { html, changes }
  */
-export function renderVersion(before, after) {
-  // The page's own "# Title" line: the page shows its title already, so only a change to it is drawn.
-  const isTitle = (b) => b && /^\s{0,3}#\s/.test(b.text)
-  if (before === null || before === undefined) {
-    const blocks = pageBlocks(after)
-    const html = blocks
-      .filter((b, i) => !(i === 0 && isTitle(b)))
-      .map((b) => blockHtml(b, "="))
-      .join("\n")
-    return { html, changes: 0 }
+export function renderedDiff(before, after) {
+  if (before === null || before === undefined) return { html: after, changes: 0 }
+  // An article that is one wrapper (Quartz's markdown-rendered div): its contents are the blocks.
+  const lone = (html) => {
+    const bs = htmlBlocks(html)
+    return bs.length === 1 && bs[0].tag === "div" ? bs[0].html : null
   }
-  const items = paraDiff(before, after)
-    .map((it) =>
-      it.t === "~" &&
-      blockText(it.was.text) === blockText(it.now.text) &&
-      it.was.text === it.now.text
-        ? { t: "=", now: it.now }
-        : it,
-    )
-    .filter((it, i) => !(i === 0 && it.t === "=" && isTitle(it.now)))
+  const [wa, wb] = [lone(before), lone(after)]
+  if (wb && wa) {
+    const open = wb.slice(0, wb.indexOf(">") + 1)
+    const inner = (w) => w.slice(w.indexOf(">") + 1, w.lastIndexOf("</div>"))
+    const r = renderedDiff(inner(wa), inner(wb))
+    return { html: `${open}${r.html}</div>`, changes: r.changes }
+  }
+  const A = htmlBlocks(before)
+  const B = htmlBlocks(after)
+  const ops = editOps(
+    A.map((b) => sameKey(b.html)),
+    B.map((b) => sameKey(b.html)),
+  )
+  const items = []
+  for (let k = 0; k < ops.length; ) {
+    if (ops[k].t === "=") {
+      items.push({ t: "=", now: B[ops[k].j] })
+      k++
+      continue
+    }
+    const dels = []
+    const adds = []
+    while (ops[k]?.t === "-") dels.push(A[ops[k++].i])
+    while (ops[k]?.t === "+") adds.push(B[ops[k++].j])
+    // An edited paragraph: a removed and an added one of the same kind sharing half their words.
+    const from = new Map()
+    let at = 0
+    // A table, maths or code block replaced by one of its kind: the old, then the new beside it.
+    const kind = (b) => `${b.tag} ${/^<[^>]*\bclass="([^"\s]*)/.exec(b.html)?.[1] ?? ""}`
+    dels.forEach((d, x) => {
+      for (let y = at; y < adds.length; y++)
+        if (
+          WORDY.has(d.tag)
+            ? adds[y].tag === d.tag && alike(textOf(d.html), textOf(adds[y].html)) >= 0.5
+            : kind(adds[y]) === kind(d)
+        ) {
+          from.set(y, x)
+          at = y + 1
+          break
+        }
+    })
+    // Removed before added: the old block struck, then the new one in its place.
+    let x = 0
+    adds.forEach((now, y) => {
+      const was = from.get(y)
+      const upTo =
+        was ??
+        [...from]
+          .filter(([yy]) => yy > y)
+          .map(([, xx]) => xx)
+          .sort((p, q) => p - q)[0] ??
+        dels.length
+      for (; x < upTo; x++) items.push({ t: "-", was: dels[x] })
+      if (was === undefined) return void items.push({ t: "+", now })
+      if (WORDY.has(now.tag)) items.push({ t: "~", was: dels[was], now })
+      else items.push({ t: "-", was: dels[was] }, { t: "+", now })
+      x = was + 1
+    })
+    for (; x < dels.length; x++) items.push({ t: "-", was: dels[x] })
+  }
   const changed = items.map((it) => it.t !== "=")
   const near = (k) => changed[k] || changed[k - 1] || changed[k + 1]
   const out = []
@@ -532,31 +617,40 @@ export function renderVersion(before, after) {
       let e = k
       while (e < items.length && !near(e)) e++
       const blocks = items.slice(k, e).map((it) => it.now)
-      if (blocks.length >= 2)
-        out.push(
-          `<details class="tb-v-same"><summary>${escHtml(sameLabel(blocks))}</summary>${blocks.map((b) => blockHtml(b, "=")).join("\n")}</details>`,
-        )
-      else out.push(blockHtml(blocks[0], "="))
+      out.push(
+        blocks.length >= 2
+          ? `<details class="tb-v-same"><summary>${escHtml(sameLabel(blocks))}</summary>${blocks.map((b) => b.html).join("\n")}</details>`
+          : blocks[0].html,
+      )
       k = e
       continue
     }
-    const it = items[k]
-    if (it.t === "=") out.push(blockHtml(it.now, "="))
-    else {
-      n++
-      const anchor = `<a class="tb-v-chg" id="chg-${n}" aria-hidden="true"></a>`
-      out.push(
-        anchor +
-          (it.t === "+"
-            ? blockHtml(it.now, "+")
-            : it.t === "-"
-              ? blockHtml(it.was, "-")
-              : editedHtml(it.was, it.now)),
-      )
+    const it = items[k++]
+    if (it.t === "=") {
+      out.push(it.now.html)
+      continue
     }
-    k++
+    // One anchor per run of changes (a block replaced is one change, not two).
+    if (!changed[k - 2]) n++
+    out.push(
+      (changed[k - 2] ? "" : `<a class="tb-v-chg" id="chg-${n}" aria-hidden="true"></a>`) +
+        (it.t === "+"
+          ? `<div class="tb-v-add">${it.now.html}</div>`
+          : it.t === "-"
+            ? `<div class="tb-v-del">${dropIds(it.was.html)}</div>`
+            : `<div class="tb-v-mod">${wordDiff(it.was.html, it.now.html)}</div>`),
+    )
   }
   return { html: out.join("\n"), changes: n }
+}
+
+/** The article's content in a built page (what Quartz rendered of the markdown), or null. */
+export const articleOf = (page) => {
+  const a = page.search(/<article\b/)
+  if (a < 0) return null
+  const open = page.indexOf(">", a) + 1
+  const close = page.indexOf("</article>", open)
+  return close < 0 ? null : page.slice(open, close)
 }
 
 /** The first numbered paragraph a change touched (its ¶ in the newer text), or 0. */

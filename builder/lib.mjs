@@ -16,7 +16,6 @@ import {
   blockText,
   filterKey,
   pageKey,
-  renderVersion,
   firstChangedPara,
   diffSummary,
   escHtml,
@@ -34,7 +33,6 @@ export {
   pageKey,
   paraDiff,
   plainText,
-  renderVersion,
 }
 
 export const REGISTRY_URL =
@@ -707,7 +705,7 @@ export function outputAllowed(outPath) {
   if (BUILDER_GENERATED.includes(outPath)) return true
   // History v3: a page's versions (<page>/v/<id>.html), their texts, /compare's Function.
   if (/(^|\/)v\/(?:\d{4}-\d{2}-\d{2}(?:-\d+)?|latest)\.html$/.test(outPath)) return true
-  if (/^\.well-known\/history-text\/[a-z0-9-]+\/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md$/.test(outPath))
+  if (/^\.well-known\/history-html\/[a-z0-9-]+\/\d{4}-\d{2}-\d{2}(?:-\d+)?\.html$/.test(outPath))
     return true
   if (["_worker.js/index.js", "_worker.js/history-view.mjs", "_routes.json"].includes(outPath))
     return true
