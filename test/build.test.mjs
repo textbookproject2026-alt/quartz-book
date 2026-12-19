@@ -319,6 +319,10 @@ test("the fixture on its live branch", async (t) => {
     const html = b.read("chapters/chapter-01.html")
     assert.doesNotMatch(html, /href="#%5E/)
     assert.match(html, /href="#ref-bhaskar-1979"/)
+    // An entry ending in a link keeps its own id, and the one before keeps its own
+    // (keepBlockIds: the Obsidian plugin gave it to the paragraph before).
+    assert.match(html, /<p id="ref-bhaskar-1979">Bhaskar/)
+    assert.match(html, /<p id="ref-collier-1994">Collier/)
   })
 
   await t.test(

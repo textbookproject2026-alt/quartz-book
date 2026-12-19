@@ -25,6 +25,7 @@ import {
   bookContents,
   bookType,
   bookPages,
+  keepBlockIds,
   withDerivedTitle,
   contentsOrder,
   findBook,
@@ -141,8 +142,10 @@ try {
   writeFileSync(join(content, `${HOW_TO_COMMENT}.md`), page)
   // Never a file name as a page's title (explorer, heading): see withDerivedTitle.
   for (const path of bookPages(git(book, "ls-files", "-z", "--", ...ALLOWLIST).split("\0"))) {
-    const titled = withDerivedTitle(readFileSync(join(book, path), "utf8"), path)
-    if (titled !== null) writeFileSync(join(content, path), titled)
+    const text = readFileSync(join(book, path), "utf8")
+    const titled = withDerivedTitle(text, path)
+    const kept = keepBlockIds(titled ?? text)
+    if (kept !== text) writeFileSync(join(content, path), kept)
   }
 
   const shared = YAML.parse(readFileSync(join(BUILDER, "quartz.config.yaml"), "utf8"))
@@ -496,7 +499,9 @@ try {
         writeFileSync(
           file,
           versionSource(
-            withImagesOf(h.text, shaOf.get(view.source)?.get(h.id) ?? "HEAD", view.source),
+            keepBlockIds(
+              withImagesOf(h.text, shaOf.get(view.source)?.get(h.id) ?? "HEAD", view.source),
+            ),
             {
               yaml: YAML,
               id: h.id,

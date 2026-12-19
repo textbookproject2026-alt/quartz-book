@@ -3248,3 +3248,30 @@ export const notFoundText = (html) =>
     (m, open, home) =>
       `${open}<h1>Page not found</h1><p>This page isn’t in the book. It may have moved: search, or go to the <a href="${home}">contents</a>.</p>`,
   )
+
+/**
+ * Block ids (`… ^ref-roy-2013`) that Quartz would give to the wrong paragraph. Its
+ * Obsidian plugin (rehype-obsidian, quartz-community obsidian-flavored-markdown) takes a
+ * paragraph whose last text is only " ^id" (it ends in a link, a DOI or URL, code or
+ * emphasis) for a lone id line, and gives the id to the paragraph BEFORE it, overwriting
+ * that one's own. A zero-width space before the id leaves the plugin some text, so the
+ * id stays on its own paragraph. Lines in code fences, and lines that already end in
+ * plain text, are left alone.
+ * ponytail: an invisible U+200B stays at the end of such a paragraph; drop this once the
+ * plugin is fixed upstream.
+ */
+export function keepBlockIds(markdown) {
+  let fence = null
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const f = /^\s*(`{3,}|~{3,})/.exec(line)
+      if (f)
+        fence = fence ? (f[1][0] === fence[0] && f[1].length >= fence.length ? null : fence) : f[1]
+      if (fence) return line
+      return line.replace(/([^\s​])([ \t]+)\^([^\s^]+)[ \t]*$/, (all, last, gap, id, at, text) =>
+        /(?:https?:\/\/\S+|[)>`*_$\]])$/.test(text.slice(0, at + 1)) ? `${last}${gap}​^${id}` : all,
+      )
+    })
+    .join("\n")
+}

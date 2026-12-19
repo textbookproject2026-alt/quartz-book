@@ -1151,3 +1151,17 @@ test("the 404 page says the page isn't in the book, and where to look", async ()
     '<article class="popover-hint"><h1>Page not found</h1><p>This page isn’t in the book. It may have moved: search, or go to the <a href="/">contents</a>.</p><script>',
   )
 })
+
+test("keepBlockIds: an id after a link, URL, code or emphasis gets a zero-width space; plain text and code fences don't", async () => {
+  const { keepBlockIds } = await import("../builder/lib.mjs")
+  const z = "\u200b"
+  assert.equal(
+    keepBlockIds("Roy. https://doi.org/10.1/x ^ref-roy"),
+    `Roy. https://doi.org/10.1/x ${z}^ref-roy`,
+  )
+  assert.equal(keepBlockIds("See [x](y) ^a"), `See [x](y) ${z}^a`)
+  assert.equal(keepBlockIds("*Em* ^e"), `*Em* ${z}^e`)
+  assert.equal(keepBlockIds("Archer. Press. ^ref-a"), "Archer. Press. ^ref-a")
+  assert.equal(keepBlockIds("```\n[x](y) ^no\n```"), "```\n[x](y) ^no\n```")
+  assert.equal(keepBlockIds(keepBlockIds("[x](y) ^a")), `[x](y) ${z}^a`, "once only")
+})
