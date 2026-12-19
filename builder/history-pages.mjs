@@ -230,7 +230,13 @@ export function versionBar(view, i, self = versionUrl(view.path, view.heads[i].i
  * the page as it is today. noindex; history mode (html.tb-history-mode) hides what would
  * edit or comment on today's text.
  */
-export function versionPageHtml(rendered, view, i, self = versionUrl(view.path, view.heads[i].id), tl = "") {
+export function versionPageHtml(
+  rendered,
+  view,
+  i,
+  self = versionUrl(view.path, view.heads[i].id),
+  tl = "",
+) {
   const h = view.heads[i]
   // Relative addresses made absolute (as from the page itself), so nothing is fetched or
   // followed before <base> applies; <base> stays for addresses scripts build later.
@@ -288,7 +294,6 @@ export function unlinkRemoved(html, has) {
     }),
   )
 }
-
 
 /** Where a change's follow link leads now: the version it was published in, at its paragraph. */
 export const followTargets = (history, repo) => {

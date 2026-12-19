@@ -206,7 +206,9 @@ test("the shared config: the home link is first in the left sidebar, on every pa
     assert.equal(o.positions?.left, undefined, type)
   }
   assert.equal(byType["404"].template, "book")
-  assert.ok(!byType["404"].exclude.includes("explorer") && !byType["404"].exclude.includes("search"))
+  assert.ok(
+    !byType["404"].exclude.includes("explorer") && !byType["404"].exclude.includes("search"),
+  )
 })
 
 test("the registry digest: stable across key order, sensitive to this book and the endpoint only", () => {
@@ -1143,7 +1145,9 @@ test("a test book (sandbox: true) is built like any book but never counted or in
 test("the 404 page says the page isn't in the book, and where to look", async () => {
   const { notFoundText } = await import("../builder/lib.mjs")
   assert.equal(
-    notFoundText('<article class="popover-hint"><h1>404</h1><p>Either this page is private or doesn\'t exist.</p><a href="/">Return to Homepage</a><script>'),
+    notFoundText(
+      '<article class="popover-hint"><h1>404</h1><p>Either this page is private or doesn\'t exist.</p><a href="/">Return to Homepage</a><script>',
+    ),
     '<article class="popover-hint"><h1>Page not found</h1><p>This page isn’t in the book. It may have moved: search, or go to the <a href="/">contents</a>.</p><script>',
   )
 })
