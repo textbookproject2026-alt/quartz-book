@@ -55,7 +55,12 @@ jobs:
   # A book without the secret has no backup, by design (BOOK-ONE-TO-QUARTZ §8 step
   # 23: new books get no per-book token). The run is green, with a notice, and
   # `backup` shows as skipped.
+  #
+  # Not on a schedule (19 Dec 2026): no book loads Hypothes.is at present (margin
+  # comments are coming soon for classes), so a book's Sunday call is skipped here,
+  # for every book at once. A hand-started run (workflow_dispatch) still backs up.
   token:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       present: ${{ steps.check.outputs.present }}
