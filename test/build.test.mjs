@@ -327,9 +327,13 @@ test("the fixture on its live branch", async (t) => {
       const pages = walkFiles(b.out)
         .map((p) => relative(b.out, p))
         .filter((p) => p.endsWith(".html"))
+        // A version's rendered article (for /compare) is a fragment, not a page.
+        .filter((p) => !p.startsWith(".well-known/history-html/"))
         // alias-redirects' stubs are a meta refresh, with no layout.
         .filter((p) => !/<meta http-equiv="refresh"/.test(b.read(p)))
       assert.ok(pages.includes("404.html") && pages.includes("how-to-comment.html"), pages.join())
+      // The versions' renderings (History v3b) leave nothing behind but their version pages.
+      assert.ok(!walkFiles(b.out).some((p) => p.includes(".tbv-")), "no .tbv- file is published")
       const link =
         '<p class="home-link"><a href="https://confused4now.org/" aria-label="Confused for Now (home)"><svg '
       for (const p of pages) {

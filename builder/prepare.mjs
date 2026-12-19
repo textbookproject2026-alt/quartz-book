@@ -11,7 +11,7 @@
 // change reaches the book at its next build.
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join, posix, resolve } from "node:path"
 import YAML from "yaml"
 import {
   ALLOWLIST,
@@ -56,7 +56,12 @@ import {
 import { isAutomation, normaliseOverrides } from "../automation/scripts/lib/credits.mjs"
 import { quartzUrl } from "../automation/scripts/backup-annotations.mjs"
 import { noteProblem } from "./problems.mjs"
-import { historyGridMarkdown, historyViews } from "./history-pages.mjs"
+import {
+  historyGridMarkdown,
+  historyViews,
+  versionSource,
+  versionSourceFile,
+} from "./history-pages.mjs"
 
 /** The book's declined items from the function (batch 2c); [] when it can't be asked. */
 async function fetchDeclined(revisionEndpoint) {
@@ -430,6 +435,77 @@ try {
       ),
       now: (liveRef ? git(book, "log", "-1", "--format=%cI", liveRef) : "").slice(0, 7),
     }
+    facts.historyToday = (liveRef ? git(book, "log", "-1", "--format=%cI", liveRef) : "").slice(
+      0,
+      10,
+    )
+
+    // History v3b: each version's text beside its page, for Quartz to render with the
+    // book's own pipeline (unlisted: no listing, search, backlink or feed shows it).
+    // finish.mjs makes the version's page from that rendering. An image the version
+    // shows that has changed since (or is gone) is that commit's copy, under
+    // assets/tb-history/<blob>/; one that hasn't is today's.
+    const filesAt = (rev) => {
+      const out = new Map()
+      for (const e of git(book, "ls-tree", "-r", "-z", rev, "--", ...ALLOWLIST).split("\0")) {
+        const m = /^\d+ blob ([0-9a-f]{40,64})\t(.+)$/.exec(e)
+        if (m) out.set(m[2], m[1])
+      }
+      return out
+    }
+    const today = filesAt("HEAD")
+    const IMAGE = /\.(png|jpe?g|gif|svg|webp|avif)$/i
+    const withImagesOf = (text, sha, source) => {
+      let at = null
+      const dir = source.includes("/") ? source.slice(0, source.lastIndexOf("/")) : ""
+      const copy = (path) => {
+        at ??= filesAt(sha)
+        const blob = at.get(path)
+        if (!blob || today.get(path) === blob) return null
+        const name = path.split("/").pop()
+        const to = `assets/tb-history/${blob.slice(0, 12)}/${name}`
+        mkdirSync(join(content, to, ".."), { recursive: true })
+        writeFileSync(
+          join(content, to),
+          execFileSync("git", ["-C", book, "cat-file", "blob", blob]),
+        )
+        return to
+      }
+      return text
+        .replace(/!\[\[([^\]|#]+)([^\]]*)\]\]/g, (all, name, rest) => {
+          if (!IMAGE.test(name)) return all
+          at ??= filesAt(sha)
+          const path = [...at.keys()].find((f) => f === name || f.endsWith(`/${name}`))
+          const to = path && copy(path)
+          return to ? `![[${to}${rest}]]` : all
+        })
+        .replace(/!\[([^\]]*)\]\(([^)\s]+)([^)]*)\)/g, (all, alt, src, rest) => {
+          if (/^[a-z]+:|^\//i.test(src) || !IMAGE.test(src)) return all
+          const path = posix.normalize(posix.join(dir, decodeURIComponent(src)))
+          const to = copy(path)
+          return to ? `![${alt}](${posix.relative(dir || ".", to)}${rest})` : all
+        })
+    }
+    const shaOf = new Map(
+      history.pages.map((p) => [p.source, new Map(p.versions.map((v) => [v.id, v.sha]))]),
+    )
+    for (const view of views)
+      for (const h of view.heads) {
+        const file = join(content, versionSourceFile(view.source, h.id))
+        mkdirSync(join(file, ".."), { recursive: true })
+        writeFileSync(
+          file,
+          versionSource(
+            withImagesOf(h.text, shaOf.get(view.source)?.get(h.id) ?? "HEAD", view.source),
+            {
+              yaml: YAML,
+              id: h.id,
+              page: view.source,
+              title: view.title,
+            },
+          ),
+        )
+      }
   } catch (err) {
     noteProblem(workDir, "history", `the book's version history wasn't made (${err.message}).`)
   }

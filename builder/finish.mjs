@@ -2,18 +2,21 @@
 // check that the output holds nothing it shouldn't.
 //
 //   node builder/finish.mjs <work dir> <out dir>
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import YAML from "yaml"
 import {
   COMPARE_ROUTES,
-  COMPARE_WORKER,
+  compareWorker,
+  gridShade,
+  pageTimeline,
+  versionArticleFile,
   versionBase,
   versionFile,
   versionPageHtml,
-  versionTextFile,
   versionUrl,
 } from "./history-pages.mjs"
+import { articleOf, renderedDiff } from "./history-view.mjs"
 import {
   CATALOG_PATH,
   HISTORY_DIR,
@@ -241,28 +244,52 @@ write(HISTORY_PATH, JSON.stringify(historyData) + "\n")
 // made Quartz's own where they differ.
 const views = JSON.parse(readFileSync(join(workDir, "history-views.json"), "utf8"))
 const finalPath = new Map(historyData.pages.map((p) => [p.source, p.path]))
+const shade = gridShade(historyData)
+const releases = (historyData.releases ?? []).map((r) => ({
+  tag: r.tag,
+  date: r.date.slice(0, 10),
+}))
 let versionPages = 0
+const renderings = []
 for (const view of views) {
   const path = finalPath.get(view.source) ?? view.path
   const slug = slugOfRel.get(view.source)
-  const templateFile = slug && join(outDir, `${slug}.html`)
-  if (!templateFile || !existsSync(templateFile)) continue
-  const template = readFileSync(templateFile, "utf8")
+  if (!slug) continue
   const v = { ...view, path }
+  // Quartz's rendering of each version (prepare.mjs wrote its markdown beside the page).
+  const own = (h) => join(outDir, `${slug}.tbv-${h.id}.html`)
+  const rendered = v.heads.map((h) => {
+    const file = own(h)
+    if (!existsSync(file)) return null
+    renderings.push(file)
+    // Every mention of the rendering's own address is the page's.
+    return readFileSync(file, "utf8").split(`${slug}.tbv-${h.id}`).join(slug)
+  })
+  const articles = rendered.map((r) => (r ? articleOf(r) : null))
   v.heads.forEach((h, i) => {
-    write(versionTextFile(view.source, h.id), h.text)
-    const html = versionPageHtml(template, v, i)
+    if (!rendered[i] || articles[i] === null) return
+    write(versionArticleFile(view.source, h.id), articles[i])
+    const older = v.heads[i + 1] ? articles[i + 1] : null
+    const marked = renderedDiff(v.heads[i + 1] ? (older ?? "") : null, articles[i])
+    const hv = { ...h, html: marked.html, changes: marked.changes }
+    const vv = { ...v, heads: v.heads.map((x, k) => (k === i ? hv : x)) }
+    const tl = pageTimeline(vv, i, { shade, releases, now: facts.historyToday })
+    const html = versionPageHtml(rendered[i], vv, i, undefined, tl)
     if (!html) return
     write(decodeURIComponent(versionFile(path, h.id)), html)
     // The newest also at <page>/v/latest (⋯ → History), its links its own address.
     if (i === 0)
       write(
         decodeURIComponent(versionFile(path, "latest")),
-        versionPageHtml(template, v, i, versionUrl(path, "latest")),
+        versionPageHtml(rendered[i], vv, i, versionUrl(path, "latest"), tl),
       )
     versionPages++
   })
 }
+// The renderings were only the versions' material: no address serves them.
+for (const file of renderings) rmSync(file)
+for (const file of walkFiles(outDir))
+  if (/\.tbv-\d{4}-\d{2}-\d{2}(?:-\d+)?(?:\.html|\.(?:png|webp|jpe?g))$/.test(file)) rmSync(file)
 const gridFile = join(outDir, "history.html")
 if (existsSync(gridFile)) {
   let grid = readFileSync(gridFile, "utf8")
@@ -274,7 +301,10 @@ if (existsSync(gridFile)) {
   writeFileSync(gridFile, grid)
 }
 if (versionPages) {
-  write("_worker.js/index.js", COMPARE_WORKER)
+  write(
+    "_worker.js/index.js",
+    compareWorker(`${facts.bookCommit ?? ""}-${facts.builderCommit ?? ""}`.slice(0, 64)),
+  )
   write(
     "_worker.js/history-view.mjs",
     readFileSync(new URL("./history-view.mjs", import.meta.url), "utf8"),
